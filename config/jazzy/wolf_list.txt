@@ -2,3 +2,4 @@
 wolf_controller
 spot_description
 go1_description
+vision60_description

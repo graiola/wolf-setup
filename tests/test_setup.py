@@ -83,7 +83,7 @@ def test_default_install_selects_paired_closure_and_preserves_quoted_paths(tmp_p
     assert clone[clone.index("--branch") + 1] == "release/ros2"
     selection = next(command for command in commands if command[:2] == ["colcon", "list"])
     assert selection[selection.index("--packages-up-to") + 1:-1] == [
-        "wolf_controller", "spot_description", "go1_description", "wolf_planner"]
+        "wolf_controller", "spot_description", "go1_description", "vision60_description", "wolf_planner"]
     rosdep = next(command for command in commands if command[:2] == ["rosdep", "install"])
     assert rosdep[-2:] == ["--skip-keys", "pinocchio hpp-fcl"]
     assert result.stdout.index("rosdep install") < result.stdout.index("support/build_workspace.sh")
@@ -98,6 +98,7 @@ def test_default_build_prepares_numerics_and_selects_planner(tmp_path):
     assert result.returncode == 0, result.stderr
     command = build_command(result.stdout)
     assert "wolf_planner" in command
+    assert "vision60_description" in command
     assert "-DWOLF_PLANNER_MPC_FETCH_QP_DEPS=ON" in command
     assert "-DFETCHCONTENT_FULLY_DISCONNECTED=OFF" in command
     assert f"-DWOLF_PLANNER_MPC_NUMERICAL_PREFIX={workspace}/numerical" in command
@@ -108,6 +109,29 @@ def test_default_build_prepares_numerics_and_selects_planner(tmp_path):
     assert installer[installer.index("--build-root") + 1] == str(workspace / ".cache/wolf/numerical")
     assert "colcon test-result --verbose" in result.stdout
     assert not (workspace / "build").exists()
+
+
+@pytest.mark.parametrize("robot", ["spot", "go1", "vision60"])
+def test_robot_demo_uses_shared_controller_entrypoint_and_preserves_arguments(robot, tmp_path):
+    ros2 = tmp_path / "ros2"
+    ros2.write_text("#!/usr/bin/env python3\nimport json, sys\nprint(json.dumps(sys.argv[1:]))\n")
+    ros2.chmod(0o755)
+    arguments = ["robot_name:=robot", "planner_params_file:=/tmp/config with spaces.yaml",
+                 "planner_autostart:=false"]
+    result = run("demos/locomotion.sh", robot, *arguments,
+                 env={**os.environ, "PATH": str(tmp_path) + os.pathsep + os.environ["PATH"]})
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout) == ["launch", f"{robot}_description", "controller.launch.xml", *arguments]
+
+
+def test_robot_demo_rejects_retired_husky_before_launch(tmp_path):
+    ros2 = tmp_path / "ros2"
+    ros2.write_text("#!/bin/sh\necho unexpected-launch\n")
+    ros2.chmod(0o755)
+    result = run("demos/locomotion.sh", "husky",
+                 env={**os.environ, "PATH": str(tmp_path) + os.pathsep + os.environ["PATH"]})
+    assert result.returncode == 2
+    assert result.stdout == ""
 
 
 def test_controller_only_build_omits_numerical_and_planner_work(tmp_path):

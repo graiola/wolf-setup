@@ -22,7 +22,7 @@ qualify the current ROS 2 deployment, hardware, navigation or arm integration.*
 
 The supported setup is **Ubuntu 24.04, ROS 2 Jazzy and Gazebo Harmonic**.
 The normal installation includes the controller, default/adaptive MPC planner,
-its pinned numerical dependencies, and the public Spot/Go1 descriptions:
+its pinned numerical dependencies, and the Spot, Go1 and Vision60 descriptions:
 
 ```bash
 git clone https://github.com/graiola/wolf-setup.git
@@ -33,8 +33,10 @@ ros2 launch spot_description controller.launch.xml
 ```
 
 The existing robot launch starts the controller and planner together. Use
-`go1_description` for Go1, or `./demos/locomotion.sh spot` for the same Spot
-entrypoint. Planner autostart means guarded MPC adoption **after an explicit
+`go1_description` for Go1 or `vision60_description` for Vision60. All three live
+in `wolf_descriptions` and use `controller.launch.xml`; the same entrypoints are
+available through `./demos/locomotion.sh spot`, `go1` or `vision60`.
+Planner autostart means guarded MPC adoption **after an explicit
 operator stand-up**; installation and launch do not request stand-up or motion.
 `planner_type:=adaptive` selects the adaptive planner.
 
@@ -181,10 +183,14 @@ it does not change host drivers or user group policy.
 Start with the description-owned model, contact/joint mappings and controller
 configuration when adding a robot. A managed Tactix workspace uses its existing
 source manifests and build tools; do not import a second controller/planner graph.
-The private `vision60_description` owns Vision60's model, MPC configuration and
-launch adapter. It is acquired through the authorized managed workspace, not
-this public setup installer. Tactix's Nav2 provider retains command authority.
-Arm payload integration is future work.
+Vision60 follows the same description layout as Spot and Go1 and reuses
+`sensors_description`, `wolf_description_utils` and the controller-owned
+bringup. Robot geometry, mounts and controller parameters live in its description
+package; MPC tuning lives in the `wolf_planner` package's
+`config/robots/vision60` directory. There is no
+separate Vision60 repository or custom launch/export package to install.
+Tactix's Nav2 provider consumes the coordinated WoLF checkout and retains command
+authority. Arm payload integration is future work.
 
 ## Publications, citation and acknowledgments
 

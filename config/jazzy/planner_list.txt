@@ -1,2 +1,2 @@
-# Additional build root for the explicit MPC configuration.
+# Default paired build root; --controller-only omits it.
 wolf_planner

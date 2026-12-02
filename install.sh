@@ -5,30 +5,34 @@ source "$(dirname -- "${BASH_SOURCE[0]}")/support/common.sh"
 usage() {
   cat <<EOF
 Usage: $0 [--install base|app|all] [--workspace PATH] [--branch REF]
-          [--ros jazzy] [--with-planner] [--fetch-solver-deps] [--numerical-prefix PATH] [--dry-run]
-Default: all, Jazzy, master, ~/wolf_ws. Existing checkouts are reused unchanged.
-The planner is an explicit build option. No robot is launched or activated.
+          [--ros jazzy] [--controller-only] [--offline] [--numerical-prefix PATH]
+          [--dependency-cache PATH] [--dry-run]
+Default: controller + MPC, all dependencies, Jazzy, master, ~/wolf_ws.
+Existing checkouts are reused unchanged. No robot is launched or activated.
+Offline mode requires installed system/ROS dependencies and existing sources.
+Legacy --with-planner/--fetch-solver-deps are accepted, but no longer required.
 EOF
 }
 mode=all
 workspace="${HOME}/wolf_ws"
 revision=master
 distro=jazzy
-with_planner=false
-fetch_solver=false
-numerical_prefix=""
+wolf_build_defaults
 while (($#)); do
   case "$1" in
-    -i|--install|-b|--branch|-r|--ros|-w|--workspace|--numerical-prefix)
+    -i|--install|-b|--branch|-r|--ros|-w|--workspace|--numerical-prefix|--dependency-cache)
       wolf_value "$@"
       case "$1" in
         -i|--install) mode="$2" ;; -b|--branch) revision="$2" ;;
         -r|--ros) distro="$2" ;; -w|--workspace) workspace="$2" ;;
         --numerical-prefix) numerical_prefix="$2" ;;
+        --dependency-cache) dependency_cache="$2" ;;
       esac
       shift 2 ;;
-    --with-planner) with_planner=true; shift ;;
-    --fetch-solver-deps) fetch_solver=true; shift ;;
+    --controller-only) controller_only=true; shift ;;
+    --offline) offline=true; shift ;;
+    --with-planner) explicit_planner=true; shift ;;
+    --fetch-solver-deps) explicit_fetch=true; shift ;;
     --dry-run) WOLF_DRY_RUN=true; shift ;;
     -h|--help) usage; exit 0 ;;
     *) usage >&2; wolf_die "Unknown option: $1" ;;
@@ -36,10 +40,10 @@ while (($#)); do
 done
 wolf_distro "$distro"
 [[ "$mode" =~ ^(base|app|all)$ ]] || wolf_die "Install mode must be base, app or all."
-[[ "$workspace" == /* && "$workspace" != / ]] || wolf_die "Workspace must be an absolute non-root path."
-[[ -z "$numerical_prefix" || ( "$numerical_prefix" == /* && "$numerical_prefix" != / ) ]] || wolf_die "Numerical prefix must be an absolute non-root path."
+wolf_absolute_path "Workspace" "$workspace"
+wolf_validate_build_options
 [[ "$revision" != -* && "$revision" != *[[:space:]]* ]] || wolf_die "Invalid branch/tag name."
-[[ "$fetch_solver" == false || "$with_planner" == true ]] || wolf_die "--fetch-solver-deps requires --with-planner."
+[[ "$offline" != true || "$mode" != base ]] || wolf_die "--offline cannot install base packages; provision them on the connected host first."
 wolf_platform
 
 install_base() {
@@ -81,6 +85,7 @@ install_app() {
     done <<< "$submodule_status"
     echo "Reusing $source_root at its current revision."
   else
+    [[ "$offline" == false ]] || wolf_die "Offline installation requires an existing pinned WoLF checkout at $source_root."
     wolf_run mkdir -p -- "$workspace/src"
     wolf_run git clone --branch "$revision" --recurse-submodules https://github.com/graiola/wolf.git "$source_root"
   fi
@@ -100,19 +105,18 @@ install_app() {
     [[ -n "$package_listing" ]] || wolf_die "No selected ROS 2 packages were discovered."
     mapfile -t package_paths <<< "$package_listing"
   fi
-  wolf_run rosdep install --from-paths "${package_paths[@]}" --ignore-src --rosdistro jazzy -y "${rosdep_arguments[@]}"
-  if [[ "$fetch_solver" == true ]]; then
-    wolf_run "$source_root/wolf_planner/wolf_planner_mpc/tools/install_numerical_dependencies.sh" --prefix "$numerical_prefix" --fetch
+  if [[ "$offline" == true ]]; then
+    wolf_run rosdep check --from-paths "${package_paths[@]}" --ignore-src --rosdistro jazzy "${rosdep_arguments[@]}"
+  else
+    wolf_run rosdep install --from-paths "${package_paths[@]}" --ignore-src --rosdistro jazzy -y "${rosdep_arguments[@]}"
   fi
   local arguments=(--workspace "$workspace")
-  [[ "$with_planner" == false ]] || arguments+=(--with-planner --numerical-prefix "$numerical_prefix")
-  [[ "$fetch_solver" == false ]] || arguments+=(--fetch-solver-deps)
+  if [[ "$with_planner" == true ]]; then arguments+=(--numerical-prefix "$numerical_prefix"); else arguments+=(--controller-only); fi
+  [[ "$offline" == false ]] || arguments+=(--offline)
+  [[ -z "$dependency_cache" ]] || arguments+=(--dependency-cache "$dependency_cache")
   wolf_run "$WOLF_SETUP_ROOT/support/build_workspace.sh" "${arguments[@]}"
-  if [[ "$with_planner" == true ]]; then
-    printf 'Source %q before the workspace to use the numerical runtime.\n' "$numerical_prefix/setup.bash"
-  fi
   printf 'Source %q in a new shell to use the workspace.\n' "$workspace/install/setup.bash"
 }
 
-if [[ "$mode" != app ]]; then install_base; fi
+if [[ "$mode" != app && "$offline" != true ]]; then install_base; fi
 if [[ "$mode" != base ]]; then install_app; fi

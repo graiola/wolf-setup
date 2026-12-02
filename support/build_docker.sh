@@ -1,24 +1,38 @@
 #!/usr/bin/env bash
 set -euo pipefail
 source "$(dirname -- "${BASH_SOURCE[0]}")/common.sh"
-usage() { echo "Usage: $0 [--image base|app|all] [--branch REF] [--with-planner] [--fetch-solver-deps] [--tag PREFIX] [--push] [--dry-run]"; }
+usage() {
+  cat <<EOF
+Usage: $0 [--image base|app|all] [--branch REF] [--controller-only]
+          [--source PATH] [--dependency-cache PATH] [--offline]
+          [--tag PREFIX] [--push] [--dry-run]
+Build controller + MPC by default. Local images are loaded through Docker Buildx.
+Offline app builds require the local base image and a complete --source clone;
+paired offline builds also require prefetched --dependency-cache sources.
+Legacy --with-planner/--fetch-solver-deps remain accepted aliases.
+EOF
+}
 image=all
+image_explicit=false
 revision=master
 tag=wolf
-with_planner=false
-fetch_solver=false
+wolf_build_defaults
+source_path=""
 push=false
 while (($#)); do
   case "$1" in
-    -i|--image|-b|--branch|--tag|-r|--ros|-d|--distro)
+    -i|--image|-b|--branch|--tag|-r|--ros|-d|--distro|--source|--dependency-cache)
       wolf_value "$@"
       case "$1" in
-        -i|--image) image="$2" ;; -b|--branch) revision="$2" ;; --tag) tag="$2" ;;
+        -i|--image) image="$2"; image_explicit=true ;; -b|--branch) revision="$2" ;; --tag) tag="$2" ;;
+        --source) source_path="$2" ;; --dependency-cache) dependency_cache="$2" ;;
         -r|--ros) wolf_distro "$2" ;; -d|--distro) [[ "$2" == noble ]] || wolf_die "Use noble." ;;
       esac
       shift 2 ;;
-    --with-planner) with_planner=true; shift ;;
-    --fetch-solver-deps) fetch_solver=true; shift ;;
+    --controller-only) controller_only=true; shift ;;
+    --offline) offline=true; shift ;;
+    --with-planner) explicit_planner=true; shift ;;
+    --fetch-solver-deps) explicit_fetch=true; shift ;;
     --push) push=true; shift ;;
     --dry-run) WOLF_DRY_RUN=true; shift ;;
     -h|--help) usage; exit 0 ;;
@@ -26,14 +40,39 @@ while (($#)); do
   esac
 done
 [[ "$image" =~ ^(base|app|all)$ ]] || wolf_die "Image must be base, app or all."
-[[ "$fetch_solver" == false || "$with_planner" == true ]] || wolf_die "Dependency fetching requires --with-planner."
+wolf_validate_build_options
+[[ "$revision" != -* && "$revision" != *[[:space:]]* ]] || wolf_die "Invalid branch/tag name."
+if [[ -n "$source_path" ]]; then
+  wolf_absolute_path "Source checkout" "$source_path"
+  [[ -d "$source_path/.git" && -r "$source_path/.gitmodules" ]] ||
+    wolf_die "--source requires a standalone WoLF clone with its own .git/ directory, not an external Git worktree."
+fi
+if [[ -n "$dependency_cache" ]]; then
+  [[ -d "$dependency_cache" ]] || wolf_die "Dependency cache must be an existing directory."
+fi
+if [[ "$offline" == true ]]; then
+  [[ "$image_explicit" == true ]] || image=app
+  [[ "$image" == app ]] || wolf_die "Offline mode builds only app; provision its base image first."
+  [[ -n "$source_path" ]] || wolf_die "Offline image builds require --source."
+  [[ "$with_planner" == false || -n "$dependency_cache" ]] ||
+    wolf_die "Offline paired image builds require prefetched --dependency-cache sources."
+  wolf_run docker image inspect "$tag-base:jazzy"
+fi
 if [[ "$image" != app ]]; then
-  wolf_run docker build -f "$WOLF_SETUP_ROOT/dockerfiles/base/Dockerfile" -t "$tag-base:jazzy" "$WOLF_SETUP_ROOT"
+  wolf_run docker buildx build --load -f "$WOLF_SETUP_ROOT/dockerfiles/base/Dockerfile" -t "$tag-base:jazzy" "$WOLF_SETUP_ROOT"
 fi
 if [[ "$image" != base ]]; then
-  wolf_run docker build -f "$WOLF_SETUP_ROOT/dockerfiles/app/Dockerfile" -t "$tag-app:jazzy" \
+  build_options=(--load --pull=false)
+  [[ "$offline" == false ]] || build_options+=(--network none)
+  # Named local contexts avoid copying into or rewriting the caller's checkout.
+  # Unused mounts get this small setup context and are never copied into sources.
+  wolf_run docker buildx build "${build_options[@]}" -f "$WOLF_SETUP_ROOT/dockerfiles/app/Dockerfile" -t "$tag-app:jazzy" \
     --build-arg "BASE_IMAGE=$tag-base:jazzy" --build-arg "WOLF_REF=$revision" \
-    --build-arg "WITH_PLANNER=$with_planner" --build-arg "FETCH_SOLVER_DEPS=$fetch_solver" "$WOLF_SETUP_ROOT"
+    --build-arg "CONTROLLER_ONLY=$controller_only" --build-arg "OFFLINE=$offline" \
+    --build-arg "LOCAL_SOURCE=$([[ -n "$source_path" ]] && echo true || echo false)" \
+    --build-arg "LOCAL_DEPENDENCY_CACHE=$([[ -n "$dependency_cache" ]] && echo true || echo false)" \
+    --build-context "wolf_source=${source_path:-$WOLF_SETUP_ROOT}" \
+    --build-context "wolf_dependencies=${dependency_cache:-$WOLF_SETUP_ROOT}" "$WOLF_SETUP_ROOT"
 fi
 if [[ "$push" == true ]]; then
   if [[ "$image" != app ]]; then wolf_run docker push "$tag-base:jazzy"; fi

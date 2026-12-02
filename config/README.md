@@ -5,7 +5,7 @@
 - `sys_deps_list.txt`: exact Ubuntu apt package names.
 - `ros_deps_list.txt`: ROS package suffixes, prefixed with `ros-jazzy-`.
 - `wolf_list.txt`: standalone controller/description build roots.
-- `planner_list.txt`: the additional opt-in planner build root.
+- `planner_list.txt`: the planner build root, selected by default alongside the controller.
 
 Lists allow comments and blank lines. Colcon discovers transitive source
 packages and orders them; these lists are not manual dependency-order ledgers.

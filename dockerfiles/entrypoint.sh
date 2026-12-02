@@ -1,8 +1,6 @@
 #!/usr/bin/env bash
 set -e
-source /opt/ros/jazzy/setup.bash
-if [[ -r /opt/wolf_ws/numerical/setup.bash ]]; then
-  source /opt/wolf_ws/numerical/setup.bash
-fi
+# The normal colcon environment includes its ROS underlay and the planner's
+# numerical runtime hook. Host and container users source the same entrypoint.
 source /opt/wolf_ws/install/setup.bash
 exec "$@"

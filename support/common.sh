@@ -7,6 +7,31 @@ WOLF_DRY_RUN=false
 wolf_die() { echo "wolf-setup: $*" >&2; exit 2; }
 wolf_value() { (($# >= 2)) && [[ -n "$2" ]] || wolf_die "Missing value for $1"; }
 wolf_distro() { [[ "$1" == jazzy ]] || wolf_die "Only ROS 2 Jazzy is supported."; }
+wolf_absolute_path() {
+  [[ "$2" == /* && "$2" != / ]] || wolf_die "$1 must be an absolute non-root path."
+}
+wolf_build_defaults() {
+  with_planner=true
+  controller_only=false
+  explicit_planner=false
+  explicit_fetch=false
+  offline=false
+  numerical_prefix=""
+  dependency_cache=""
+}
+wolf_validate_build_options() {
+  [[ "$controller_only" != true || "$explicit_planner" != true ]] ||
+    wolf_die "Choose the default paired build or --controller-only, not both."
+  [[ "$explicit_fetch" != true || ( "$offline" != true && "$controller_only" != true ) ]] ||
+    wolf_die "--fetch-solver-deps conflicts with --offline and --controller-only."
+  if [[ "$controller_only" == true ]]; then
+    [[ -z "$numerical_prefix" && -z "$dependency_cache" ]] ||
+      wolf_die "Numerical prefix/cache options require the paired planner build."
+    with_planner=false
+  fi
+  [[ -z "$numerical_prefix" ]] || wolf_absolute_path "Numerical prefix" "$numerical_prefix"
+  [[ -z "$dependency_cache" ]] || wolf_absolute_path "Dependency cache" "$dependency_cache"
+}
 wolf_platform() {
   [[ "$WOLF_DRY_RUN" == true ]] && return
   # shellcheck disable=SC1091

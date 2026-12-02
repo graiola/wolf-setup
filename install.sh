@@ -1,215 +1,118 @@
-#!/bin/bash
-
-# Get this script's path
-pushd "$(dirname "$0")" > /dev/null
-SCRIPTPATH=$(pwd)
-popd > /dev/null
-
-set -e
-
-source "$SCRIPTPATH/support/fun.cfg"
-
-USAGE="Usage: \n install [OPTIONS...]
-\n\n
-Help Options:
-\n
--h,--help \tShow help options
-\n\n
-Application Options:
-\n
--i,--install \tInstall options [base|app|all], example: -i all
-\n
--b,--branch \tBranch to install, example: -b devel
-\n
--r,--ros \tROS distro to install, example: -r noetic"
-
-# Default
-INSTALL_OPT="all"
-BRANCH_OPT="ros1-noetic"
-ROS_DISTRO_OPT=
-PYTHON_NAME="python3"
-UBUNTU=$(lsb_release -cs)
-
-wolf_banner
-
-if [[ "$1" == "--help" || "$1" == "-h" ]]; then
-    echo -e "$USAGE"
-    exit 0
-fi
-
-while [[ -n "$1" ]]; do
-    case "$1" in
-    -i|--install)
-        INSTALL_OPT="$2"
-        shift
-        ;;
-    -b|--branch)
-        BRANCH_OPT="$2"
-        shift
-        ;;
-    -r|--ros)
-        ROS_DISTRO_OPT="$2"
-        shift
-        ;;
-    *)
-        print_warn "Option $1 not recognized!"
-        echo -e "$USAGE"
-        exit 1
-        ;;
-    esac
-    shift
+#!/usr/bin/env bash
+# Install one coherent ROS 2 toolchain and a coordinated WoLF source checkout.
+set -euo pipefail
+source "$(dirname -- "${BASH_SOURCE[0]}")/support/common.sh"
+usage() {
+  cat <<EOF
+Usage: $0 [--install base|app|all] [--workspace PATH] [--branch REF]
+          [--ros jazzy] [--with-planner] [--fetch-solver-deps] [--numerical-prefix PATH] [--dry-run]
+Default: all, Jazzy, master, ~/wolf_ws. Existing checkouts are reused unchanged.
+The planner is an explicit build option. No robot is launched or activated.
+EOF
+}
+mode=all
+workspace="${HOME}/wolf_ws"
+revision=master
+distro=jazzy
+with_planner=false
+fetch_solver=false
+numerical_prefix=""
+while (($#)); do
+  case "$1" in
+    -i|--install|-b|--branch|-r|--ros|-w|--workspace|--numerical-prefix)
+      wolf_value "$@"
+      case "$1" in
+        -i|--install) mode="$2" ;; -b|--branch) revision="$2" ;;
+        -r|--ros) distro="$2" ;; -w|--workspace) workspace="$2" ;;
+        --numerical-prefix) numerical_prefix="$2" ;;
+      esac
+      shift 2 ;;
+    --with-planner) with_planner=true; shift ;;
+    --fetch-solver-deps) fetch_solver=true; shift ;;
+    --dry-run) WOLF_DRY_RUN=true; shift ;;
+    -h|--help) usage; exit 0 ;;
+    *) usage >&2; wolf_die "Unknown option: $1" ;;
+  esac
 done
+wolf_distro "$distro"
+[[ "$mode" =~ ^(base|app|all)$ ]] || wolf_die "Install mode must be base, app or all."
+[[ "$workspace" == /* && "$workspace" != / ]] || wolf_die "Workspace must be an absolute non-root path."
+[[ -z "$numerical_prefix" || ( "$numerical_prefix" == /* && "$numerical_prefix" != / ) ]] || wolf_die "Numerical prefix must be an absolute non-root path."
+[[ "$revision" != -* && "$revision" != *[[:space:]]* ]] || wolf_die "Invalid branch/tag name."
+[[ "$fetch_solver" == false || "$with_planner" == true ]] || wolf_die "--fetch-solver-deps requires --with-planner."
+wolf_platform
 
-# Validate install options
-if [[ "$INSTALL_OPT" != "base" && "$INSTALL_OPT" != "app" && "$INSTALL_OPT" != "all" ]]; then
-    print_warn "Wrong install option!"
-    echo -e "$USAGE"
-    exit 1
-fi
-
-print_info "Selected install option: $INSTALL_OPT"
-
-# Determine ROS distro
-if [[ -z "$ROS_DISTRO_OPT" ]]; then
-    case "$UBUNTU" in
-        jammy)
-            ROS_DISTRO_OPT="humble"
-            ;;
-        focal)
-            ROS_DISTRO_OPT="noetic"
-            ;;
-        noble)
-            ROS_DISTRO_OPT="jazzy"
-            ;;
-        *)
-            print_warn "Unsupported Ubuntu version! Only focal (20.04), jammy (22.04), and noble (24.04) are supported."
-            exit 1
-            ;;
-    esac
-fi
-
-print_info "Selected ROS distro option: $ROS_DISTRO_OPT"
-print_info "Selected UBUNTU distro option: $UBUNTU"
-print_info "Selected BRANCH option: $BRANCH_OPT"
-
-# Set ROS-related variables
-case "$ROS_DISTRO_OPT" in
-noetic)
-    ROS_VERSION_NAME="ros"
-    ROS_DISTRO="$ROS_DISTRO_OPT"
-    LIST_FILE="/etc/apt/sources.list.d/ros-latest.list"
-    ;;
-foxy|humble|jazzy)
-    ROS_VERSION_NAME="ros2"
-    ROS_DISTRO="$ROS_DISTRO_OPT"
-    LIST_FILE="/etc/apt/sources.list.d/ros2.list"
-    ;;
-one)
-    print_warn "ROS distro 'one' is deprecated. Falling back to jazzy."
-    ROS_VERSION_NAME="ros2"
-    ROS_DISTRO="jazzy"
-    ROS_DISTRO_OPT="jazzy"
-    LIST_FILE="/etc/apt/sources.list.d/ros2.list"
-    ;;
-*)
-    print_warn "Unsupported ROS distro! Only noetic, foxy, humble, jazzy, and deprecated alias one are supported."
-    exit 1
-    ;;
-esac
-
-ROS_CONFIG_DIR="$SCRIPTPATH/config/${ROS_DISTRO}"
-
-# Install base components
-if [[ "$INSTALL_OPT" == "base" || "$INSTALL_OPT" == "all" ]]; then
-    # Define variables
-    KEY_FILE="/usr/share/keyrings/ros-archive-keyring.gpg"
-    ROS_REPO="http://packages.ros.org/${ROS_VERSION_NAME}/ubuntu"
-    GAZEBO_KEY_FILE="/usr/share/keyrings/pkgs-osrf-archive-keyring.gpg"
-    GAZEBO_LIST_FILE="/etc/apt/sources.list.d/gazebo-stable.list"
-    GAZEBO_REPO="https://packages.osrfoundation.org/gazebo/ubuntu-stable"
-
-    # Check if the repository is already added
-    if grep -q "${ROS_REPO}" /etc/apt/sources.list /etc/apt/sources.list.d/* 2>/dev/null; then
-        print_info "ROS repository is already present. Skipping repository setup."
+install_base() {
+  wolf_root apt-get update
+  wolf_root apt-get install -y --no-install-recommends ca-certificates curl gnupg software-properties-common
+  wolf_root add-apt-repository -y universe
+  if [[ ! -r /opt/ros/jazzy/setup.bash ]]; then
+    # The ROS-maintained key is downloaded as data; no remote script is sourced.
+    wolf_root install -d /usr/share/keyrings
+    wolf_root curl -fsSL https://raw.githubusercontent.com/ros/rosdistro/master/ros.key -o /usr/share/keyrings/ros-archive-keyring.gpg
+    local source_line="deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/ros-archive-keyring.gpg] https://packages.ros.org/ros2/ubuntu noble main"
+    if [[ "$WOLF_DRY_RUN" == true ]]; then
+      printf 'Write ROS 2 apt source: %s\n' "$source_line"
     else
-        print_info "Adding ROS repository..."
-        sudo mkdir -p /usr/share/keyrings
-        sudo curl -sSL https://raw.githubusercontent.com/ros/rosdistro/master/ros.key -o /tmp/ros.key
-        sudo gpg --no-tty --batch --yes --dearmor -o "$KEY_FILE" /tmp/ros.key
-        rm /tmp/ros.key
-        echo "deb [arch=$(dpkg --print-architecture) signed-by=${KEY_FILE}] ${ROS_REPO} $(lsb_release -cs) main" | \
-            sudo tee "$LIST_FILE" > /dev/null
+      printf '%s\n' "$source_line" | { if ((EUID == 0)); then tee /etc/apt/sources.list.d/wolf-ros2.list; else sudo tee /etc/apt/sources.list.d/wolf-ros2.list; fi; } >/dev/null
     fi
+  fi
+  wolf_root apt-get update
+  local packages=() ros_packages=()
+  mapfile -t packages < <(wolf_packages "$WOLF_SETUP_ROOT/config/jazzy/sys_deps_list.txt")
+  mapfile -t ros_packages < <(wolf_packages "$WOLF_SETUP_ROOT/config/jazzy/ros_deps_list.txt")
+  for package in "${ros_packages[@]}"; do packages+=("ros-jazzy-$package"); done
+  wolf_root apt-get install -y --no-install-recommends "${packages[@]}"
+  if [[ ! -f /etc/ros/rosdep/sources.list.d/20-default.list ]]; then wolf_root rosdep init; fi
+  wolf_run rosdep update --rosdistro jazzy
+}
 
-    if [[ "$ROS_DISTRO" == "humble" || "$ROS_DISTRO" == "jazzy" ]]; then
-        if grep -q "${GAZEBO_REPO}" /etc/apt/sources.list /etc/apt/sources.list.d/* 2>/dev/null; then
-            print_info "Gazebo repository is already present. Skipping Gazebo repository setup."
-        else
-            print_info "Adding Gazebo repository..."
-            sudo mkdir -p /usr/share/keyrings
-            sudo curl -sSL https://packages.osrfoundation.org/gazebo.gpg -o /tmp/gazebo.gpg
-            sudo gpg --no-tty --batch --yes --dearmor -o "$GAZEBO_KEY_FILE" /tmp/gazebo.gpg
-            rm /tmp/gazebo.gpg
-            echo 'Acquire::Retries "5";' | sudo tee /etc/apt/apt.conf.d/80-retries > /dev/null
-            echo 'Acquire::http::Timeout "30";' | sudo tee -a /etc/apt/apt.conf.d/80-retries > /dev/null
-            echo 'Acquire::https::Timeout "30";' | sudo tee -a /etc/apt/apt.conf.d/80-retries > /dev/null
-            echo "deb [arch=$(dpkg --print-architecture) signed-by=${GAZEBO_KEY_FILE}] ${GAZEBO_REPO} $(lsb_release -cs) main" | \
-                sudo tee "$GAZEBO_LIST_FILE" > /dev/null
-        fi
-    fi
+install_app() {
+  local source_root="$workspace/src/wolf"
+  if [[ -e "$source_root" ]]; then
+    [[ -d "$source_root/.git" || -f "$source_root/.git" ]] || wolf_die "$source_root exists but is not a Git checkout."
+    [[ -f "$source_root/.gitmodules" ]] || wolf_die "$source_root is not a WoLF source workspace."
+    local submodule_status
+    submodule_status=$(git -C "$source_root" submodule status --recursive) || wolf_die "Cannot read submodule state."
+    while IFS= read -r status; do
+      case "$status" in
+        [-+U]*) wolf_die "Submodule pins are not synchronized. Review them and run git submodule update --init --recursive yourself." ;;
+      esac
+    done <<< "$submodule_status"
+    echo "Reusing $source_root at its current revision."
+  else
+    wolf_run mkdir -p -- "$workspace/src"
+    wolf_run git clone --branch "$revision" --recurse-submodules https://github.com/graiola/wolf.git "$source_root"
+  fi
+  if [[ "$WOLF_DRY_RUN" != true ]]; then wolf_source_ros; fi
+  local targets=() package_paths=() rosdep_arguments=() package_listing
+  mapfile -t targets < <(wolf_packages "$WOLF_SETUP_ROOT/config/jazzy/wolf_list.txt")
+  if [[ "$with_planner" == true ]]; then
+    targets+=(wolf_planner)
+    [[ -n "$numerical_prefix" ]] || numerical_prefix="$workspace/numerical"
+    rosdep_arguments+=(--skip-keys "pinocchio hpp-fcl")
+  fi
+  if [[ "$WOLF_DRY_RUN" == true ]]; then
+    wolf_run colcon list --base-paths "$source_root" --packages-up-to "${targets[@]}" --paths-only
+    package_paths=("<selected-package-paths>")
+  else
+    package_listing=$(colcon list --base-paths "$source_root" --packages-up-to "${targets[@]}" --paths-only) || wolf_die "ROS 2 package discovery failed."
+    [[ -n "$package_listing" ]] || wolf_die "No selected ROS 2 packages were discovered."
+    mapfile -t package_paths <<< "$package_listing"
+  fi
+  wolf_run rosdep install --from-paths "${package_paths[@]}" --ignore-src --rosdistro jazzy -y "${rosdep_arguments[@]}"
+  if [[ "$fetch_solver" == true ]]; then
+    wolf_run "$source_root/wolf_planner/wolf_planner_mpc/tools/install_numerical_dependencies.sh" --prefix "$numerical_prefix" --fetch
+  fi
+  local arguments=(--workspace "$workspace")
+  [[ "$with_planner" == false ]] || arguments+=(--with-planner --numerical-prefix "$numerical_prefix")
+  [[ "$fetch_solver" == false ]] || arguments+=(--fetch-solver-deps)
+  wolf_run "$WOLF_SETUP_ROOT/support/build_workspace.sh" "${arguments[@]}"
+  if [[ "$with_planner" == true ]]; then
+    printf 'Source %q before the workspace to use the numerical runtime.\n' "$numerical_prefix/setup.bash"
+  fi
+  printf 'Source %q in a new shell to use the workspace.\n' "$workspace/install/setup.bash"
+}
 
-    sudo apt-get update
-
-    print_info "Installing system libraries..."
-    grep -v '#' "${ROS_CONFIG_DIR}/sys_deps_list.txt" | xargs sudo apt-get install -y
-
-    print_info "Installing Python libraries..."
-    grep -v '#' "${ROS_CONFIG_DIR}/python_deps_list.txt" | xargs printf -- "${PYTHON_NAME}-%s\n" | xargs sudo apt-get install -y
-
-    PIP_DEPS_FILE="${ROS_CONFIG_DIR}/pip_deps_list.txt"
-    if [[ -f "$PIP_DEPS_FILE" ]]; then
-        mapfile -t PIP_DEPS < <(grep -vE '^\s*#|^\s*$' "$PIP_DEPS_FILE")
-        if [[ ${#PIP_DEPS[@]} -gt 0 ]]; then
-            print_info "Installing pip libraries..."
-            sudo apt-get install -y python3-pip
-            PIP_ARGS=(install --no-cache-dir)
-            if ${PYTHON_NAME} -m pip install --help 2>/dev/null | grep -q -- '--break-system-packages'; then
-                PIP_ARGS+=(--break-system-packages)
-            fi
-            sudo ${PYTHON_NAME} -m pip "${PIP_ARGS[@]}" "${PIP_DEPS[@]}"
-        fi
-    fi
-
-    print_info "Installing ROS packages..."
-    grep -v '#' "${ROS_CONFIG_DIR}/ros_deps_list.txt" | xargs printf -- "ros-${ROS_DISTRO}-%s\n" | xargs sudo apt-get install -y
-
-    sudo ldconfig
-    sudo rosdep init || true
-    rosdep update
-
-fi
-
-# Install application components
-if [[ "$INSTALL_OPT" == "app" || "$INSTALL_OPT" == "all" ]]; then
-    /bin/bash "$SCRIPTPATH/support/get_debians.sh"
-    print_info "Installing WoLF debian packages..."
-    sudo dpkg -i --force-overwrite "$SCRIPTPATH/debs/$BRANCH_OPT/$UBUNTU/"*.deb || true
-    sudo apt-get install -f -y
-fi
-
-# Update Bashrc
-WOLF_SETUP_FILES=("/opt/ros/${ROS_DISTRO}/setup.bash")
-# The embedded ROS 2 planner has no separate OCS2 environment. Preserve the
-# optional legacy overlay only for a ROS 1 installation where it exists.
-if [[ "$ROS_VERSION_NAME" == "ros" && -r /opt/ocs2/setup.sh ]]; then
-    WOLF_SETUP_FILES+=("/opt/ocs2/setup.sh")
-fi
-for WOLF_SETUP_FILE in "${WOLF_SETUP_FILES[@]}"; do
-    LINE="source $WOLF_SETUP_FILE"
-    if ! grep -Fwq "$LINE" ~/.bashrc; then
-        print_info "Adding $LINE to .bashrc"
-        echo "$LINE" >> ~/.bashrc
-    else
-        print_info "$LINE is already in .bashrc"
-    fi
-done
+if [[ "$mode" != app ]]; then install_base; fi
+if [[ "$mode" != base ]]; then install_app; fi

@@ -1,178 +1,129 @@
-# WoLF: Whole-body Locomotion Framework for quadruped robots
+# WoLF setup — ROS 2 Jazzy
 
-<p align="center">
-  <img src="docs/wolf-logo.jpeg" width="250" height="185" />
-</p>
+Install and build the coordinated WoLF locomotion/controller/planner stack on
+**Ubuntu 24.04, ROS 2 Jazzy and Gazebo Harmonic**. This is the single supported
+setup tuple. The installer uses ament/colcon, the standard `gz_ros2_control`
+backend, and package-owned robot descriptions. It never launches a robot or
+changes its control mode.
 
-This repo contains the setup for the whole-body controller presented in the following papers [raiola2020simple](https://hal.archives-ouvertes.fr/hal-03005133/document), [raiola2022wolf](https://arxiv.org/pdf/2205.06526.pdf): 
-
-```
-@article{raiola2020simple,
-  title={A simple yet effective whole-body locomotion framework for quadruped robots},
-  author={Raiola, Gennaro and Mingo Hoffman, Enrico and Focchi, Michele and Tsagarakis, Nikos and Semini, Claudio},
-  journal={Frontiers in Robotics and AI},
-  volume={7},
-  pages={159},
-  year={2020},
-  publisher={Frontiers}
-}
-
-@article{raiola2022wolf,
-  title={WoLF: the Whole-body Locomotion Framework for Quadruped Robots},
-  author={Raiola, Gennaro and Focchi, Michele and Hoffman, Enrico Mingo},
-  journal={arXiv preprint arXiv:2205.06526},
-  year={2022}
-}
-```
-
-## Features
-
-WoLF provides several features for your quadruped robotic friend:
-
-<div align="center">
-
-|  Push recovery |  Step reflex | Navigation ready  | Loco-manipulation  | Multi robot  |
-|:-:|:-:|:-:|:-:|:-:|
-|  <img src="docs/push_recovery.gif" width="130" height="70" /> |   <img src="docs/step_reflex.gif" width="130" height="70" />  | <img src="docs/spot_navigation.gif" width="130" height="70" />  | <img src="docs/spot_arm.gif" width="130" height="70" />  | <img src="docs/robots.png" width="120" height="70" />  |
-
-</div>
-
-## Packages
-
-- [wolf](https://github.com/graiola/wolf): The main repository with the following submodules.
-- [wolf-setup](https://github.com/graiola/wolf-setup): This repository, containing scripts and installation utilities for WoLF.
-- [wolf_descriptions](https://github.com/graiola/wolf_descriptions): Robot and sensor descriptions used with WoLF.
-- [wolf_gazebo_resources](https://github.com/graiola/wolf_gazebo_resources): Gazebo models and simulation resources.
-- [wolf_hardware_interface](https://github.com/graiola/wolf_hardware_interface): Hardware interface for `ros_control`.
-- [wolf_gazebo_interface](https://github.com/graiola/wolf_gazebo_interface): Gazebo hardware interface for `ros_control`.
-- [wolf_controller](https://github.com/graiola/wolf_controller): ROS and ROS2 controller plugin.
-- [wolf_controller_core](https://github.com/graiola/wolf_controller_core): Core controller.
-- [wolf_controller_utils](https://github.com/graiola/wolf_controller_utils): Common controller utilities.
-- [wolf_wbid](https://github.com/graiola/wolf_wbid): Whole-body inverse dynamics components.
-- [wolf_planner](https://github.com/graiola/wolf_planner): MPC-based planner modules for WoLF.
-- [wolf_estimation](https://github.com/graiola/wolf_estimation): Estimation modules (state and perception related).
-- [wolf_rviz_plugin](https://github.com/graiola/wolf_rviz_plugin): RViz plugin for WoLF interactions.
-- [wolf_msgs](https://github.com/graiola/wolf_msgs): ROS messages and service definitions.
-- [rt_logger](https://github.com/graiola/rt_logger): Real-time logging utilities.
-- [rt_gui](https://github.com/graiola/rt_gui): Runtime GUI tooling.
-
-## How to run WoLF
-
-You can run WoLF from source, by installing the debian packages on your computer, or with a docker container. To clone this repository run the following command:
-
-`git clone https://github.com/graiola/wolf-setup.git`
-
-### Source installation
-
-Use source installation if you want to develop or tune the framework.
-
-- ROS1 Noetic branch: `ros1-noetic-pub`
-- ROS2 Humble branch: `ros2-humble-pub`
-
-#### ROS1 (Noetic)
+## Build from source
 
 ```bash
-mkdir -p ~/catkin_ws/src
-cd ~/catkin_ws/src
-git clone -b ros1-noetic-pub https://github.com/graiola/wolf.git
-cd wolf
-git submodule update --init --recursive
-cd ~/catkin_ws
-source /opt/ros/noetic/setup.bash
-catkin config --cmake-args -DCMAKE_BUILD_TYPE=Release
-catkin build
-source devel/setup.bash
+git clone https://github.com/graiola/wolf-setup.git
+cd wolf-setup
+./install.sh --install all --workspace "$HOME/wolf_ws"
+source "$HOME/wolf_ws/install/setup.bash"
+ros2 launch spot_description controller.launch.xml
 ```
 
-#### ROS2 (Humble)
+`--install base` installs system/ROS dependencies only. `--install app` reuses
+an installed Jazzy environment, clones `graiola/wolf` into `<workspace>/src/wolf`
+and builds the controller, Spot and Go1 targets. All child repositories come
+from the exact submodule commits in that WoLF revision. `--branch REF` selects
+a branch or release tag only when creating a checkout. Existing checkouts are
+reused unchanged; the installer does not pull, reset, delete or rewrite work.
+Review/synchronize submodule pins yourself before rebuilding an existing tree.
+The installer does not modify shell startup files.
+
+Use `--dry-run` to inspect commands before a machine install. It still validates
+options; unsupported distro names are rejected. On another host OS, build the
+provided container rather than mixing Ubuntu and ROS packages.
+
+## Build the MPC planner
+
+The complete default/adaptive MPC build is explicit:
 
 ```bash
-mkdir -p ~/ros2_ws/src
-cd ~/ros2_ws/src
-git clone -b ros2-humble-pub https://github.com/graiola/wolf.git
-cd wolf
-git submodule update --init --recursive
-cd ~/ros2_ws
-source /opt/ros/humble/setup.bash
-colcon build --cmake-args -DCMAKE_BUILD_TYPE=Release
-source install/setup.bash
+./install.sh --install all --workspace "$HOME/wolf_ws" \
+  --with-planner --fetch-solver-deps
+source "$HOME/wolf_ws/numerical/setup.bash"
+source "$HOME/wolf_ws/install/setup.bash"
+./support/build_workspace.sh --workspace "$HOME/wolf_ws" \
+  --with-planner --numerical-prefix "$HOME/wolf_ws/numerical" --test
 ```
 
-### Optional ROS 2 embedded MPC workspace
+`--fetch-solver-deps` allows the solver-owned installer to build its pinned
+Pinocchio/HPP-FCL tuple under `<workspace>/numerical`, and allows CMake to fetch
+pinned HPIPM/BLASFEO. `--numerical-prefix PATH` selects another user-owned prefix.
+System Eigen, Boost and URDFDOM are shared with the rest of the Jazzy build;
+do not mix binary environments or source an unrelated numerical overlay.
+Source the numerical prefix's `setup.bash` before the workspace in each runtime
+shell, so its shared libraries are found. The container entrypoint does this
+automatically. The installer records source revisions, CMake configuration and
+the resolved shared-library closure under the numerical prefix.
+For offline builds, provision the documented tuple and QP dependencies first,
+then omit `--fetch-solver-deps`. `build_workspace.sh` uses colcon dependency
+selection and preserves existing build/install directories. `--test` runs the
+selected package tests and reports failures.
 
-The ROS 2 `wolf_planner` bundle is opt-in for Humble and Jazzy. Its
-`manifests/planner.repos` places the planner, controller and inverse-dynamics
-repositories together under `src/planner` when imported from a clean workspace:
+The planner's packages contain the numerical implementation and original
+license/provenance notices. No external OCS2 workspace or ANYbotics terrain
+workspace is installed. `pinocchio` and `hpp-fcl` rosdep keys are handled by
+the explicit coherent numerical prefix for MPC builds; other selected package
+dependencies are resolved normally. Consult `wolf_planner/docs` for the tested
+solver ABI and numerical acceptance record.
+
+For an already managed Tactix workspace, use its existing source manifests and
+build tooling. Do not import a second controller/planner source graph. The
+private `vision60_description` owns its model, candidate MPC configuration and
+`planner.launch.py`; Tactix's existing Nav2 provider retains command authority.
+The public standalone WoLF checkout does not download the private Vision60
+repository. Add it through your authorized managed workspace.
+
+## Containers
 
 ```bash
-mkdir -p ~/planner_ws/src
-vcs import ~/planner_ws/src < /path/to/wolf_planner/manifests/planner.repos
-./support/build_planner_ros2.sh --workspace ~/planner_ws --distro humble
+./support/build_docker.sh
+./run_docker.sh -- bash
+./run_docker.sh --gui -- ros2 launch go1_description controller.launch.xml
 ```
 
-Use coordinated migration commits: the ROS 2 planner requires the updated
-controller observation layout, postural receiver and planned-contact API.
-Install the system and ROS dependencies documented by `wolf_planner` before
-building. The manifest does not import robot descriptions or simulators; pass
-the intended robot's URDF and planner task configuration at launch.
+The local images are `wolf-base:jazzy` and `wolf-app:jazzy`. `--with-planner
+--fetch-solver-deps` enables the full planner build in the app image. A custom
+registry prefix is selected with `--tag`, and images are pushed only with
+`--push`. The build context contains this checkout, while `--branch REF`
+selects the coordinated WoLF source revision. No unqualified old binary archive
+is downloaded.
 
-For an existing workspace, move or reuse its checkouts instead of importing
-duplicate package names. Tactix-managed Nav2 provider paths remain unchanged;
-the new manifest does not relocate them. Normal `wolf_list.txt` package lists
-are unchanged. The separate `config/{humble,jazzy}/planner_list.txt` bundles are
-used only by the explicit build command. It builds packages and dependencies,
-and does not start the planner or switch the controller to EXT. The perceptive
-experimental package remains excluded.
+The runner uses host DDS networking and IPC without privileged device access.
+`--gui` forwards an existing X11 display and, when provided, its Xauthority
+file; it never disables display access controls. `--gpu` explicitly requests
+NVIDIA container access, which must already be configured on the host.
+`--workspace /absolute/path` mounts a development directory at `/workspace`.
+The optional `support/install_docker.sh` installs Ubuntu's Docker packages;
+it does not change host drivers or user group policy.
 
-The coordinated ROS 2 build and simulation validation in the planner migration
-plan are still required before enabling MPC control on a robot.
+## Debian packaging
 
-### Docker container for Ubuntu 16.04 - 18.04 - 20.04
+A package can be built with installed build dependencies using bloom:
 
-To download the image from [docker-hub](https://hub.docker.com/r/serger87/wolf-app) and launch WoLF within a docker container, run the following script:
+```bash
+./support/build_debians.sh --package /absolute/path/to/ros/package \
+  --output /absolute/path/to/debs
+```
 
-`./run_docker.sh`
+Install `python3-bloom`, `debhelper` and the package's build dependencies first.
+Packaging uses a temporary copy and preserves normal dependency/shared-library
+checks. It neither erases a workspace nor overwrites `/opt/ros`. Output packages
+are not automatically installed. Packages whose source-owned dependency set
+is not registered in rosdep need the project's release packaging workflow.
 
-You can see what are the available options in the script with the following command:
+## Validation and support boundary
 
-`./run_docker.sh --help`
+```bash
+python3 -m pytest tests
+```
 
-In case you don't have docker installed on your computer, you can run the following script:
+The local tests cover command selection, rejected arguments, path quoting,
+ROS-only package selection and non-destructive dry runs. A source build, an
+installed container build and live Gazebo/Isaac acceptance are separate gates;
+passing helper tests does not establish robot motion or real-time performance.
+Spot/Go1 use a package-owned flat world, or an explicit `world_file` override.
+Kinova geometry is retained in the descriptions; Tactix arm payload integration
+is future work. Legacy navigation projects, wheeled controllers, Husky and the
+old logger/runtime GUI are outside this source graph.
 
-`./support/install_docker.sh`
-
-This script will install docker and its dependencies.
-
-#### Demos:
-
-We prepared some demos to run directly within the docker container:
-
-- `./demos/2d_navigation.sh` : Run an indoor 2D navigation demo 
-- `./demos/3d_navigation.sh` : Run an outdoor 3D navigation demo
-- `./demos/manipulation.sh` : Run spot with a kinova arm mounted on top
-- `./demos/locomotion.sh` : Run a demo with stairs
-- `./demos/ros2.sh` : ROS2 demo
-
-#### Notes:
-
-- It could be necessary to restart the computer after running `install_docker.sh`.
-- Use the `install_nvidia.sh` script in the `support` folder  if you are experiencing the following problem: `could not select device driver "" with capabilities: [[gpu]]`. 
-- If you are experiencing this problem `nvidia-container-cli initialization error nvml error driver not loaded`, it probably means that your computer does not have the latest nvidia-drivers installed, so be sure that they are installed and updated to the last version.
-
-### System installation for Ubuntu 20.04
-
-To install the required dependencies (including ROS) and the WoLF debian packages run the following:
-
-`./install.sh`
-
-After the installation, update your bash enviroment with the following command:
-
-`source ~/.bashrc`
-
-## How to add a new robot
-
-If you want to test a different quadruped robot check out [wolf_descriptions](https://github.com/graiola/wolf_descriptions).
-
-## Changelog
-
-Check the changelog [here](CHANGELOG.md)
+WoLF publications: [framework paper](https://arxiv.org/abs/2205.06526) and
+[locomotion paper](https://hal.archives-ouvertes.fr/hal-03005133/document).
+The supported ROS/Gazebo pairing follows the
+[official Gazebo installation matrix](https://gazebosim.org/docs/harmonic/ros_installation/).

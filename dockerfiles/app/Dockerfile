@@ -1,24 +1,12 @@
-ARG IMAGE
-ARG BRANCH
-
-FROM $IMAGE
-
-MAINTAINER Gennaro Raiola <gennaro.raiola@gmail.com>
-
-RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install dirmngr -y
-
-RUN apt-get -y update && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y
-
-ADD . /root/
-
-WORKDIR /root/
-
-# Pass BRANCH argument to the environment
-ARG BRANCH
-ENV BRANCH=$BRANCH
-
-# Debug the value of BRANCH
-RUN echo "BRANCH is: $BRANCH"
-
-# Use the environment variable in the command
-RUN ./install.sh -i app -b $BRANCH
+ARG BASE_IMAGE=wolf-base:jazzy
+FROM ${BASE_IMAGE}
+ARG WOLF_REF=master
+ARG WITH_PLANNER=false
+ARG FETCH_SOLVER_DEPS=false
+COPY . /opt/wolf-setup
+RUN set -eu; args=""; \
+    if [ "$WITH_PLANNER" = true ]; then args="$args --with-planner"; fi; \
+    if [ "$FETCH_SOLVER_DEPS" = true ]; then args="$args --fetch-solver-deps"; fi; \
+    /opt/wolf-setup/install.sh --install app --ros jazzy --branch "$WOLF_REF" --workspace /opt/wolf_ws $args
+ENTRYPOINT ["/opt/wolf-setup/dockerfiles/entrypoint.sh"]
+CMD ["bash"]

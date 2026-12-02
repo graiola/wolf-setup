@@ -1,34 +1,6 @@
-ARG IMAGE
-ARG ROS
-
-FROM $IMAGE
-
-MAINTAINER Gennaro Raiola <gennaro.raiola@gmail.com>
-
-RUN apt-get -y update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \ 
-        apt-utils \ 
-        build-essential \
-        software-properties-common \
-        sudo \
-        nano \
-        wget \
-        git \
-        curl \
-        openssh-client \
-        gpg-agent \
-        tzdata \
-        cmake-curses-gui
-
-ADD . /root/
-
-WORKDIR /root/
-
-# Pass ROS argument to the environment
-ARG ROS
-ENV ROS=$ROS
-
-# Debug the value of ROS
-RUN echo "ROS version is: $ROS"
-
-# Use the environment variable in the command
-RUN ./install.sh -i base -r $ROS
+FROM ros:jazzy-ros-base
+LABEL org.opencontainers.image.authors="Gennaro Raiola <gennaro.raiola@gmail.com>"
+ENV DEBIAN_FRONTEND=noninteractive
+COPY . /opt/wolf-setup
+RUN /opt/wolf-setup/install.sh --install base --ros jazzy \
+    && rm -rf /var/lib/apt/lists/*

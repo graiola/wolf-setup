@@ -1,9 +1,0 @@
-pip
-rosdep2
-colcon-core
-colcon-common-extensions
-pygame
-pybind11
-numpy
-scipy
-genmsg

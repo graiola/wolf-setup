@@ -1,0 +1,10 @@
+.git
+__pycache__
+*.pyc
+*.deb
+*.zip
+build
+install
+log
+debs
+docs

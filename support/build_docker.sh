@@ -1,109 +1,41 @@
-#!/bin/bash
-
-set -e
-
-# Get this script's path
-SCRIPTPATH="$(cd "$(dirname "$0")" && pwd)"
-source "$SCRIPTPATH/fun.cfg"
-
-USAGE="Usage: build_docker [OPTIONS...]
-Options:
-  -h, --help           Show help options
-  -i, --image          Image(s) to build [base|app|all] (default: all)
-  -d, --distro         Distro to build [bionic|focal|jammy|noble] (default: jammy)
-  -r, --ros            ROS distro [noetic|foxy|humble|jazzy] (default inferred from distro)
-  -b, --branch         Branch to install in the app image (default: devel)
-  -p, --push           Push the built image(s)
-      --no-cache       Build without using cache"
-
-# Defaults
-BUILD_OPT="all"
-DISTRO_OPT="jammy"
-ROS_DISTRO_OPT=""
-BRANCH_OPT="devel"
-PUSH_OPT="no"
-NO_CACHE_FLAG=""
-DOCKER_COMPOSE_FILE="$SCRIPTPATH/../dockerfiles/dc-image-builder.yaml"
-IMAGE_REGISTRY="${IMAGE_REGISTRY:-serger87}"
-
-# Help
-[[ "$1" == "-h" || "$1" == "--help" ]] && echo -e "$USAGE" && exit 0
-
-# Parse args
-while [[ $# -gt 0 ]]; do
-    case "$1" in
-        -i|--image)  BUILD_OPT="$2"; shift ;;
-        -d|--distro) DISTRO_OPT="$2"; shift ;;
-        -r|--ros)    ROS_DISTRO_OPT="$2"; shift ;;
-        -b|--branch) BRANCH_OPT="$2"; shift ;;
-        -p|--push)   PUSH_OPT="yes" ;;
-        --no-cache)  NO_CACHE_FLAG="--no-cache" ;;
-        *) print_warn "Unknown option: $1"; echo -e "$USAGE"; exit 1 ;;
-    esac
-    shift
+#!/usr/bin/env bash
+set -euo pipefail
+source "$(dirname -- "${BASH_SOURCE[0]}")/common.sh"
+usage() { echo "Usage: $0 [--image base|app|all] [--branch REF] [--with-planner] [--fetch-solver-deps] [--tag PREFIX] [--push] [--dry-run]"; }
+image=all
+revision=master
+tag=wolf
+with_planner=false
+fetch_solver=false
+push=false
+while (($#)); do
+  case "$1" in
+    -i|--image|-b|--branch|--tag|-r|--ros|-d|--distro)
+      wolf_value "$@"
+      case "$1" in
+        -i|--image) image="$2" ;; -b|--branch) revision="$2" ;; --tag) tag="$2" ;;
+        -r|--ros) wolf_distro "$2" ;; -d|--distro) [[ "$2" == noble ]] || wolf_die "Use noble." ;;
+      esac
+      shift 2 ;;
+    --with-planner) with_planner=true; shift ;;
+    --fetch-solver-deps) fetch_solver=true; shift ;;
+    --push) push=true; shift ;;
+    --dry-run) WOLF_DRY_RUN=true; shift ;;
+    -h|--help) usage; exit 0 ;;
+    *) usage >&2; wolf_die "Unknown option: $1" ;;
+  esac
 done
-
-# Validation
-[[ ! "$BUILD_OPT" =~ ^(base|app|all)$ ]] && print_warn "Invalid image: $BUILD_OPT" && echo -e "$USAGE" && exit 1
-[[ ! "$DISTRO_OPT" =~ ^(bionic|focal|jammy|noble)$ ]] && print_warn "Invalid distro: $DISTRO_OPT" && echo -e "$USAGE" && exit 1
-if [[ -n "$ROS_DISTRO_OPT" && ! "$ROS_DISTRO_OPT" =~ ^(noetic|one|foxy|humble|jazzy)$ ]]; then
-    print_warn "Invalid ROS distro: $ROS_DISTRO_OPT"
-    echo -e "$USAGE"
-    exit 1
+[[ "$image" =~ ^(base|app|all)$ ]] || wolf_die "Image must be base, app or all."
+[[ "$fetch_solver" == false || "$with_planner" == true ]] || wolf_die "Dependency fetching requires --with-planner."
+if [[ "$image" != app ]]; then
+  wolf_run docker build -f "$WOLF_SETUP_ROOT/dockerfiles/base/Dockerfile" -t "$tag-base:jazzy" "$WOLF_SETUP_ROOT"
 fi
-
-if [[ -z "$ROS_DISTRO_OPT" ]]; then
-    case "$DISTRO_OPT" in
-        bionic|focal) ROS_DISTRO_OPT="noetic" ;;
-        jammy) ROS_DISTRO_OPT="humble" ;;
-        noble) ROS_DISTRO_OPT="jazzy" ;;
-    esac
-elif [[ "$ROS_DISTRO_OPT" == "one" ]]; then
-    print_warn "ROS distro 'one' is deprecated. Falling back to jazzy."
-    ROS_DISTRO_OPT="jazzy"
+if [[ "$image" != base ]]; then
+  wolf_run docker build -f "$WOLF_SETUP_ROOT/dockerfiles/app/Dockerfile" -t "$tag-app:jazzy" \
+    --build-arg "BASE_IMAGE=$tag-base:jazzy" --build-arg "WOLF_REF=$revision" \
+    --build-arg "WITH_PLANNER=$with_planner" --build-arg "FETCH_SOLVER_DEPS=$fetch_solver" "$WOLF_SETUP_ROOT"
 fi
-
-print_info "Build: $BUILD_OPT | Distro: $DISTRO_OPT | ROS: $ROS_DISTRO_OPT | Branch: $BRANCH_OPT | Push: $PUSH_OPT"
-
-# Cleanup
-sudo rm -rf $SCRIPTPATH/../debs
-
-# Build helper
-build_image() {
-    local TYPE="$1"
-    local SERVICE="wolf-${TYPE}-${DISTRO_OPT}"
-    local IMAGE_NAME="wolf-${TYPE}-${ROS_DISTRO_OPT}"
-    local TAG="${IMAGE_NAME}:${DISTRO_OPT}"
-    local FULL_TAG="${IMAGE_REGISTRY}/${TAG}"
-    local DOCKERFILE_PATH="$SCRIPTPATH/../dockerfiles/$TYPE"
-
-    # Determine ROS version (1 or 2)
-    if [[ "$ROS_DISTRO_OPT" == "noetic" ]]; then
-        ROS_VERSION="1"
-    else
-        ROS_VERSION="2"
-    fi
-
-    print_info "Building $TYPE image..."
-    DOCKERFILE_PATH="$DOCKERFILE_PATH" CONTEXT_PATH="$SCRIPTPATH/.." \
-    ROS_DISTRO="$ROS_DISTRO_OPT" BRANCH="$BRANCH_OPT" ROS_VERSION="$ROS_VERSION" \
-    docker-compose -f "$DOCKER_COMPOSE_FILE" build $NO_CACHE_FLAG "$SERVICE"
-
-    if [[ "$PUSH_OPT" == "yes" ]]; then
-        if [[ -z "$IMAGE_REGISTRY" ]]; then
-            print_warn "IMAGE_REGISTRY is empty, cannot push image $TAG"
-            exit 1
-        fi
-        print_info "Tagging and pushing $TYPE image as $FULL_TAG"
-        docker tag "$IMAGE_NAME:$DISTRO_OPT" "$FULL_TAG"
-        docker push "$FULL_TAG"
-    else
-        print_info "Skipping push for $TYPE image"
-    fi
-}
-
-# Build targets
-[[ "$BUILD_OPT" == "base" || "$BUILD_OPT" == "all" ]] && build_image "base"
-[[ "$BUILD_OPT" == "app"  || "$BUILD_OPT" == "all" ]] && build_image "app"
-
-print_info "Build process completed."
+if [[ "$push" == true ]]; then
+  if [[ "$image" != app ]]; then wolf_run docker push "$tag-base:jazzy"; fi
+  if [[ "$image" != base ]]; then wolf_run docker push "$tag-app:jazzy"; fi
+fi

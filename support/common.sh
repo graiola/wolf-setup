@@ -5,7 +5,7 @@ WOLF_SETUP_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 WOLF_DRY_RUN=false
 
 wolf_die() { echo "wolf-setup: $*" >&2; exit 2; }
-wolf_value() { (($# >= 2)) && [[ -n "$2" ]] || wolf_die "Missing value for $1"; }
+wolf_value() { (($# >= 2)) && [[ -n "$2" && "$2" != -* ]] || wolf_die "Missing value for $1"; }
 wolf_distro() { [[ "$1" == jazzy ]] || wolf_die "Only ROS 2 Jazzy is supported."; }
 wolf_absolute_path() {
   [[ "$2" == /* && "$2" != / ]] || wolf_die "$1 must be an absolute non-root path."
@@ -48,6 +48,18 @@ wolf_root() {
 wolf_packages() {
   # Blank lines and inline comments are accepted; never execute list contents.
   sed -e 's/#.*//' -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e '/^$/d' "$1"
+}
+wolf_validate_source() {
+  local source=$1 submodules status
+  [[ -d "$source/.git" && -r "$source/.gitmodules" ]] ||
+    wolf_die "--source requires a standalone WoLF clone with its own .git/ directory, not an external Git worktree."
+  submodules=$(git -C "$source" submodule status --recursive) || wolf_die "Cannot read WoLF submodule pins."
+  [[ ! "$submodules" =~ (^|$'\n')[-+U] ]] ||
+    wolf_die "Submodule pins are not synchronized; initialize the exact pinned graph before building."
+  status=$(git -C "$source" status --porcelain --untracked-files=normal --ignore-submodules=none) ||
+    wolf_die "Cannot verify source checkout cleanliness."
+  [[ -z "$status" ]] ||
+    wolf_die "Source checkout contains local changes; commit or use a clean clone before building an image."
 }
 wolf_source_ros() {
   [[ "${ROS_VERSION:-2}" == 2 && ( -z "${ROS_DISTRO:-}" || "$ROS_DISTRO" == jazzy ) ]] || wolf_die "Use a clean ROS 2 Jazzy shell."

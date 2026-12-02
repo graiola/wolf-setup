@@ -1,7 +1,5 @@
 # Jazzy and its supported Harmonic vendor packages.
 ros-base
-ament-cmake-python
-ament-cmake-pytest
 ros2-control
 controller-manager
 joint-state-broadcaster
@@ -29,3 +27,4 @@ message-filters
 srdfdom
 urdf
 kdl-parser
+rosidl-default-runtime

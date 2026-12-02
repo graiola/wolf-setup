@@ -1,0 +1,12 @@
+# Builder-only tools; the runtime dependency stage is inherited.
+build-essential
+cmake
+git
+patch
+pkg-config
+python3-colcon-common-extensions
+python3-rosdep
+python3-vcstool
+python3-pytest
+libboost-all-dev
+liburdfdom-headers-dev

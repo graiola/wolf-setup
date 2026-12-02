@@ -38,7 +38,7 @@ wolf_validate_build_options
 [[ "${ROS_VERSION:-2}" == 2 ]] || wolf_die "Use a clean ROS 2 shell."
 [[ -z "${ROS_DISTRO:-}" || "$ROS_DISTRO" == jazzy ]] || wolf_die "Use a clean Jazzy shell."
 if [[ "$WOLF_DRY_RUN" != true ]]; then wolf_source_ros; fi
-cmake_arguments=(-DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON)
+cmake_arguments=(-DCMAKE_BUILD_TYPE=Release "-DBUILD_TESTING=$([[ "$run_tests" == true ]] && echo ON || echo OFF)")
 if [[ "$with_planner" == true ]]; then
   [[ -n "$numerical_prefix" ]] || numerical_prefix="$workspace/numerical"
   [[ -n "$dependency_cache" ]] || dependency_cache="$workspace/.cache/wolf"
@@ -70,6 +70,7 @@ if [[ "$with_planner" == true ]]; then
   wolf_run python3 "$WOLF_SETUP_ROOT/support/check_qp_cache.py" \
     --declaration "$planner_source/cmake/qp_dependencies.cmake" --cache "$dependency_cache/qp"
   cmake_arguments+=("-DWOLF_PLANNER_MPC_NUMERICAL_PREFIX=$numerical_prefix"
+    "-DWOLF_PLANNER_MPC_BUILD_TESTS=$([[ "$run_tests" == true ]] && echo ON || echo OFF)"
     -DWOLF_PLANNER_MPC_FETCH_QP_DEPS=ON "-DFETCHCONTENT_BASE_DIR=$dependency_cache/qp"
     "-DFETCHCONTENT_FULLY_DISCONNECTED=$([[ "$offline" == true ]] && echo ON || echo OFF)")
 fi

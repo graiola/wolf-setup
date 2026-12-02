@@ -37,7 +37,8 @@ def build_command(output):
 
 @pytest.mark.parametrize("script", ["install.sh", "run_docker.sh", "support/build_docker.sh",
                                    "support/build_workspace.sh", "support/build_planner_ros2.sh",
-                                   "support/debianize_ros2.sh", "support/install_docker.sh"])
+                                   "support/build_image_workspace.sh", "support/install_image_dependencies.sh",
+                                   "support/verify_runtime.sh", "support/install_docker.sh"])
 def test_help(script):
     result = run(script, "--help")
     assert result.returncode == 0
@@ -66,15 +67,15 @@ def test_invalid_install_arguments_fail_before_side_effects(arguments):
 def test_conflicting_build_modes_fail_before_external_actions(script, arguments, tmp_path):
     workspace = tmp_path / "ws"
     (workspace / "src").mkdir(parents=True)
-    selection = [] if script.endswith("build_docker.sh") else ["--workspace", workspace]
+    selection = ["--workspace", workspace] if script.endswith("build_workspace.sh") else []
     result = run(script, *selection, "--dry-run", *arguments)
     assert result.returncode == 2
     assert not any(command in result.stdout for command in ("apt-get", "git clone", "docker build", "colcon build"))
 
 
-def test_default_install_selects_paired_closure_and_preserves_quoted_paths(tmp_path):
+def test_image_builder_selects_paired_closure_and_preserves_quoted_paths(tmp_path):
     workspace = tmp_path / "robot workspace $literal"
-    result = run("install.sh", "--install", "app", "--workspace", workspace,
+    result = run("support/build_image_workspace.sh", "--workspace", workspace,
                  "--branch", "release/ros2", "--dry-run")
     assert result.returncode == 0, result.stderr
     commands = [shlex.split(line) for line in result.stdout.splitlines()]
@@ -84,9 +85,9 @@ def test_default_install_selects_paired_closure_and_preserves_quoted_paths(tmp_p
     selection = next(command for command in commands if command[:2] == ["colcon", "list"])
     assert selection[selection.index("--packages-up-to") + 1:-1] == [
         "wolf_controller", "spot_description", "go1_description", "vision60_description", "wolf_planner"]
-    rosdep = next(command for command in commands if command[:2] == ["rosdep", "install"])
+    rosdep = next(command for command in commands if command[:2] == ["rosdep", "check"])
     assert rosdep[-2:] == ["--skip-keys", "pinocchio hpp-fcl"]
-    assert result.stdout.index("rosdep install") < result.stdout.index("support/build_workspace.sh")
+    assert result.stdout.index("rosdep check") < result.stdout.index("support/build_workspace.sh")
     assert "numerical/setup.bash" not in result.stdout
     assert not workspace.exists()
 
@@ -186,15 +187,15 @@ def test_provisioned_numerical_prefix_is_reused_without_installing_again(tmp_pat
     assert "-DFETCHCONTENT_FULLY_DISCONNECTED=ON" in build_command(result.stdout)
 
 
-def test_offline_install_requires_checkout_and_never_installs_or_fetches(tmp_path):
+def test_offline_image_builder_requires_checkout_and_never_installs_or_fetches(tmp_path):
     workspace = tmp_path / "ws"
-    absent = run("install.sh", "--workspace", workspace, "--offline", "--dry-run")
+    absent = run("support/build_image_workspace.sh", "--workspace", workspace, "--offline", "--dry-run")
     assert absent.returncode == 2
     assert "existing pinned WoLF checkout" in absent.stderr
     assert not any(command in absent.stdout for command in ("apt-get", "git clone", "rosdep"))
     source = checkout(workspace / "src/wolf")
     revision = git(source, "rev-parse", "HEAD")
-    prepared = run("install.sh", "--workspace", workspace, "--offline", "--dry-run")
+    prepared = run("support/build_image_workspace.sh", "--workspace", workspace, "--offline", "--dry-run")
     assert prepared.returncode == 0, prepared.stderr
     assert "rosdep check" in prepared.stdout and "--offline" in prepared.stdout
     assert not any(command in prepared.stdout for command in ("apt-get", "git clone", "rosdep update", "rosdep install"))
@@ -207,36 +208,39 @@ def test_existing_checkout_and_unsynchronized_pins_are_preserved(tmp_path):
     git(source, "add", ".gitmodules")
     git(source, "-c", "user.name=Setup Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "submodule")
     revision = git(source, "rev-parse", "HEAD")
-    ordinary = run("install.sh", "--install", "app", "--workspace", tmp_path / "ws", "--dry-run")
+    ordinary = run("support/build_image_workspace.sh", "--workspace", tmp_path / "ws", "--dry-run")
     assert ordinary.returncode == 0, ordinary.stderr
     assert "Reusing" in ordinary.stdout and "git clone" not in ordinary.stdout
     git(source, "update-index", "--add", "--cacheinfo", f"160000,{revision},child")
     before = git(source, "diff", "--cached")
-    mismatch = run("install.sh", "--install", "app", "--workspace", tmp_path / "ws", "--dry-run")
+    mismatch = run("support/build_image_workspace.sh", "--workspace", tmp_path / "ws", "--dry-run")
     assert mismatch.returncode == 2
     assert "Submodule pins are not synchronized" in mismatch.stderr
     assert "rosdep install" not in mismatch.stdout
     assert git(source, "diff", "--cached") == before
 
 
-def test_host_install_accepts_a_normal_git_worktree(tmp_path):
+def test_image_builder_rejects_an_external_git_worktree(tmp_path):
     original = checkout(tmp_path / "original")
     source = tmp_path / "ws/src/wolf"
     source.parent.mkdir(parents=True)
     git(original, "worktree", "add", "--detach", str(source), "HEAD")
-    result = run("install.sh", "--workspace", tmp_path / "ws", "--offline", "--dry-run")
-    assert result.returncode == 0, result.stderr
-    assert "Reusing" in result.stdout
+    result = run("support/build_image_workspace.sh", "--workspace", tmp_path / "ws", "--offline", "--dry-run")
+    assert result.returncode == 2
+    assert "standalone WoLF clone" in result.stderr
 
 
 def test_container_defaults_are_paired_local_and_use_named_contexts():
     result = run("support/build_docker.sh", "--dry-run")
     assert result.returncode == 0, result.stderr
     commands = [shlex.split(line) for line in result.stdout.splitlines()]
-    assert len(commands) == 2
+    assert len(commands) == 3
     assert all(command[:4] == ["docker", "buildx", "build", "--load"] for command in commands)
+    assert all(command[command.index("--builder") + 1] == "default" for command in commands)
     app = commands[-1]
     assert "CONTROLLER_ONLY=false" in app and "OFFLINE=false" in app
+    assert "RUNTIME_IMAGE=wolf-runtime:jazzy" in app
+    assert [command[command.index("--target") + 1] for command in commands[:2]] == ["runtime-base", "build-base"]
     assert f"wolf_source={ROOT}" in app and f"wolf_dependencies={ROOT}" in app
     assert "docker push" not in result.stdout
     pushed = run("support/build_docker.sh", "--image", "base", "--tag", "registry/wolf", "--push", "--dry-run")
@@ -276,7 +280,7 @@ def test_container_contexts_keep_literal_source_paths_and_do_not_mutate_them(tmp
                  "--dependency-cache", cache, env=env)
     assert result.returncode == 0, result.stderr
     commands = [json.loads(line) for line in record.read_text().splitlines()]
-    assert commands[0] == ["image", "inspect", "wolf-base:jazzy"]
+    assert commands[0] == ["image", "inspect", "wolf-base:jazzy", "wolf-runtime:jazzy"]
     app = commands[1]
     assert app[:3] == ["buildx", "build", "--load"]
     assert app[app.index("--network") + 1] == "none"
@@ -302,6 +306,227 @@ def test_runner_passes_literal_command_arguments():
     command = shlex.split(result.stdout)
     assert command[-3:] == ["printf", "%s", "spaces and $literal"]
     assert "--network" in command and "--privileged" not in command
+
+
+def test_install_entrypoint_is_the_same_image_build_without_host_installation():
+    arguments = ["--controller-only", "--tag", "local/robot", "--dry-run"]
+    install = run("install.sh", *arguments)
+    build = run("support/build_docker.sh", *arguments)
+    assert install.returncode == build.returncode == 0
+    assert install.stdout == build.stdout
+    assert not any(command in install.stdout for command in ("apt-get", "rosdep", "git clone", "colcon"))
+
+
+@pytest.mark.parametrize("mutation", ["tracked", "untracked", "child_dirty", "child_uninitialized", "child_wrong_pin"])
+def test_image_build_refuses_modified_source_graph_before_docker(tmp_path, mutation):
+    source = checkout(tmp_path / "wolf")
+    if mutation.startswith("child_"):
+        child = checkout(tmp_path / "child-origin")
+        git(source, "-c", "protocol.file.allow=always", "submodule", "add", str(child), "child")
+        git(source, "-c", "user.name=Setup Test", "-c", "user.email=test@example.invalid", "commit", "-qam", "child")
+        if mutation == "child_dirty":
+            (source / "child/unreviewed.txt").write_text("uncommitted source")
+        elif mutation == "child_uninitialized":
+            git(source, "submodule", "deinit", "-f", "child")
+        else:
+            (source / "child/new.txt").write_text("not the selected pin")
+            git(source / "child", "add", "new.txt")
+            git(source / "child", "-c", "user.name=Setup Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "wrong pin")
+    elif mutation == "tracked":
+        (source / ".gitmodules").write_text("# uncommitted change\n")
+    else:
+        (source / "extra.txt").write_text("unreviewed source")
+    before = git(source, "status", "--porcelain")
+    result = run("install.sh", "--source", source, "--dry-run")
+    assert result.returncode == 2
+    assert "docker " not in result.stdout
+    assert git(source, "status", "--porcelain") == before
+
+
+@pytest.mark.parametrize("offline", [False, True])
+def test_app_build_stops_when_either_dependency_image_is_missing(tmp_path, offline):
+    source = checkout(tmp_path / "wolf")
+    binary = tmp_path / "docker"
+    record = tmp_path / "calls"
+    binary.write_text('#!/bin/sh\nprintf "%s\\n" "$*" >> "$WOLF_TEST_RECORD"\nexit 1\n')
+    binary.chmod(0o755)
+    mode = ["--offline"] if offline else ["--image", "app"]
+    result = run("install.sh", *mode, "--controller-only", "--source", source,
+                 env={**os.environ, "PATH": str(tmp_path) + os.pathsep + os.environ["PATH"],
+                      "WOLF_TEST_RECORD": str(record)})
+    assert result.returncode != 0
+    assert record.read_text().splitlines() == ["image inspect wolf-base:jazzy wolf-runtime:jazzy"]
+    assert "prepare them with --image base" in result.stderr
+
+
+def test_image_build_selects_context_bound_docker_driver_without_changing_user_selection(tmp_path):
+    docker = tmp_path / "docker"
+    record = tmp_path / "commands.jsonl"
+    docker.write_text('#!/usr/bin/env python3\nimport json, os, sys\nwith open(os.environ["WOLF_TEST_RECORD"], "a") as f:\n    f.write(json.dumps(sys.argv[1:]) + "\\n")\n')
+    docker.chmod(0o755)
+    result = run("install.sh", env={**os.environ, "PATH": str(tmp_path) + os.pathsep + os.environ["PATH"],
+                                   "BUILDX_BUILDER": "remote-selected-by-user", "WOLF_TEST_RECORD": str(record)})
+    assert result.returncode == 0, result.stderr
+    commands = [json.loads(line) for line in record.read_text().splitlines()]
+    assert len(commands) == 3
+    assert all(command[:2] == ["buildx", "build"] for command in commands)
+    assert all(command[command.index("--builder") + 1] == "default" for command in commands)
+    assert not any(command[:2] in (["buildx", "use"], ["context", "use"]) for command in commands)
+
+
+def test_offline_mode_rejects_push_before_any_docker_action(tmp_path):
+    source = checkout(tmp_path / "wolf")
+    result = run("install.sh", "--offline", "--controller-only", "--source", source, "--push", "--dry-run")
+    assert result.returncode == 2
+    assert "--offline cannot push images" in result.stderr and "docker " not in result.stdout
+
+
+def test_runtime_dependency_list_keeps_model_compilers_without_adding_workspace_tools():
+    result = run("support/install_image_dependencies.sh", "--stage", "runtime", "--dry-run")
+    assert result.returncode == 0, result.stderr
+    commands = [shlex.split(line) for line in result.stdout.splitlines()]
+    packages = next(command for command in commands if command[:2] == ["apt-get", "install"])
+    for package in ("g++", "libeigen3-dev", "python3-pygame", "ros-jazzy-gz-ros2-control"):
+        assert package in packages
+    assert "python3-colcon-common-extensions" not in packages and "python3-rosdep" not in packages
+    assert not any(command[0] == "rosdep" for command in commands)
+
+
+def test_package_tests_are_opt_in_for_compiled_image_builds(tmp_path):
+    (tmp_path / "src").mkdir()
+    ordinary = run("support/build_workspace.sh", "--workspace", tmp_path, "--dry-run")
+    testing = run("support/build_workspace.sh", "--workspace", tmp_path, "--test", "--dry-run")
+    assert ordinary.returncode == testing.returncode == 0
+    assert "-DBUILD_TESTING=OFF" in build_command(ordinary.stdout)
+    assert "-DBUILD_TESTING=ON" in build_command(testing.stdout)
+    assert "-DWOLF_PLANNER_MPC_BUILD_TESTS=OFF" in build_command(ordinary.stdout)
+    assert "-DWOLF_PLANNER_MPC_BUILD_TESTS=ON" in build_command(testing.stdout)
+    assert "colcon test " not in ordinary.stdout and "colcon test " in testing.stdout
+
+
+def test_native_cmake_rebuild_can_enable_then_disable_previously_cached_planner_tests(tmp_path):
+    cmake = os.environ.get("WOLF_TEST_CMAKE") or shutil.which("cmake")
+    if not cmake:
+        pytest.skip("CMake is required for the native cached test-mode regression")
+    workspace = tmp_path / "workspace"
+    (workspace / "src").mkdir(parents=True)
+    source = tmp_path / "project"
+    source.mkdir()
+    (source / "CMakeLists.txt").write_text(
+        'cmake_minimum_required(VERSION 3.16)\nproject(cached_test_mode NONE)\n'
+        'option(WOLF_PLANNER_MPC_BUILD_TESTS "Numerical regressions" ${BUILD_TESTING})\n'
+        'file(WRITE "${CMAKE_BINARY_DIR}/selected-mode" "${WOLF_PLANNER_MPC_BUILD_TESTS}")\n')
+    for selected in ("OFF", "ON", "OFF"):
+        options = ["--test"] if selected == "ON" else []
+        dry_run = run("support/build_workspace.sh", "--workspace", workspace, "--dry-run", *options)
+        assert dry_run.returncode == 0
+        command = build_command(dry_run.stdout)
+        arguments = command[command.index("--cmake-args") + 1:]
+        configured = subprocess.run([cmake, "-S", str(source), "-B", str(tmp_path / "build"), *arguments],
+                                    capture_output=True, text=True, timeout=30)
+        assert configured.returncode == 0, configured.stderr
+        assert (tmp_path / "build/selected-mode").read_text() == selected
+
+
+def test_image_provenance_records_actual_revision_context_content_and_licenses(tmp_path):
+    spec = importlib.util.spec_from_file_location("collect_image_metadata", ROOT / "support/collect_image_metadata.py")
+    metadata = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(metadata)
+    workspace = tmp_path / "workspace"
+    source = checkout(workspace / "src/wolf")
+    setup = tmp_path / "setup-context"
+    setup.mkdir()
+    (setup / "build.sh").write_text("echo first\n")
+    notices = {
+        source / "LICENSE": "project license",
+        source / "vendor/licenses/third-party.txt": "third-party license",
+        workspace / ".cache/wolf/numerical/sources/pinocchio/COPYING": "numerical license",
+        workspace / ".cache/wolf/qp/wolf_hpipm-src/LICENSE.txt": "QP license",
+        setup / "LICENSE": "setup license",
+    }
+    for path, content in notices.items():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content)
+    output = tmp_path / "metadata"
+    metadata.collect(workspace, setup, output)
+    first = json.loads((output / "source-revisions.json").read_text())
+    assert first["wolf_revision"] == git(source, "rev-parse", "HEAD")
+    assert first["recursive_gitlinks"] == []
+    assert sorted(p.read_text() for p in (output / "licenses").rglob("*") if p.is_file()) == sorted(notices.values())
+    assert not any(p.name == "build.sh" for p in output.rglob("*"))
+    (setup / "build.sh").write_text("echo changed local context\n")
+    metadata.collect(workspace, setup, output)
+    second = json.loads((output / "source-revisions.json").read_text())
+    assert second["setup_context_sha256"] != first["setup_context_sha256"]
+    previous = metadata.content_digest(setup)
+    (setup / "build.sh").chmod(0o755)
+    assert metadata.content_digest(setup) != previous
+
+
+def test_notice_only_collection_accepts_explicit_consumer_roots_without_git(tmp_path):
+    workspace = tmp_path / "consumer workspace"
+    source = tmp_path / "source graph"
+    (workspace / "src").mkdir(parents=True)
+    source.mkdir()
+    (workspace / "src/wolf").symlink_to(source, target_is_directory=True)
+    setup = source / "setup"
+    setup.mkdir()
+    (source / ".git").write_text("gitdir: /an/intentionally/unavailable/worktree\n")
+    numerical = tmp_path / "consumer numerical cache"
+    qp = tmp_path / "consumer qp cache"
+    for root, name, content in ((source, "LICENSE", "root notice"), (setup, "LICENSE", "setup notice"),
+                                (numerical, "hpp-fcl/COPYING", "numerical notice"),
+                                (qp, "wolf_hpipm-src/LICENSE.txt", "QP notice")):
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content)
+    output = tmp_path / "notices"
+    result = subprocess.run(["python3", str(ROOT / "support/collect_image_metadata.py"),
+                             "--workspace", str(workspace), "--setup", str(setup), "--output", str(output),
+                             "--numerical-source", str(numerical), "--qp-source", str(qp), "--notices-only"],
+                            capture_output=True, text=True, timeout=20)
+    assert result.returncode == 0, result.stderr
+    assert not (output / "source-revisions.json").exists()
+    assert {p.read_text() for p in (output / "licenses").rglob("*") if p.is_file()} == {
+        "root notice", "setup notice", "numerical notice", "QP notice"}
+    shutil.rmtree(qp)
+    failed = subprocess.run(result.args, capture_output=True, text=True, timeout=20)
+    assert failed.returncode != 0 and "Missing source directory" in failed.stderr
+
+
+def test_context_digest_records_directory_symlinks_without_reading_their_targets(tmp_path):
+    spec = importlib.util.spec_from_file_location("collect_image_metadata", ROOT / "support/collect_image_metadata.py")
+    metadata = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(metadata)
+    setup = tmp_path / "setup"
+    setup.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "data").write_text("not in the build context")
+    link = setup / "linked-directory"
+    link.symlink_to(outside, target_is_directory=True)
+    initial = metadata.content_digest(setup)
+    (outside / "data").write_text("target contents must not be traversed")
+    assert metadata.content_digest(setup) == initial
+    link.unlink()
+    link.symlink_to(tmp_path / "different-target", target_is_directory=True)
+    assert metadata.content_digest(setup) != initial
+
+
+def test_runtime_image_contract_excludes_builder_trees_and_never_builds_at_startup():
+    dockerfile = (ROOT / "dockerfiles/app/Dockerfile").read_text()
+    runtime = dockerfile.split("FROM ${RUNTIME_IMAGE} AS runtime\n", 1)[1]
+    copied = [shlex.split(line) for line in runtime.splitlines() if line.startswith("COPY --from=builder ")]
+    assert copied, "The runtime must receive compiled artifacts from a separate stage"
+    for command in copied:
+        source = command[-2]
+        assert source in {"/opt/wolf_ws/install", "/opt/wolf_ws/numerical", "/opt/wolf-image-metadata"}
+    assert 'ENTRYPOINT ["/usr/local/bin/wolf-entrypoint"]' in runtime
+    assert 'CMD ["bash"]' in runtime
+    assert "/tmp/verify_runtime.sh" in runtime
+    entrypoint = (ROOT / "dockerfiles/entrypoint.sh").read_text()
+    assert 'source /opt/wolf_ws/install/setup.bash' in entrypoint and 'exec "$@"' in entrypoint
+    assert not any(command in entrypoint for command in ("colcon", "cmake", "git ", "apt-get", "ros2 launch"))
 
 
 @pytest.fixture

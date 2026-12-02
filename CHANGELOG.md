@@ -4,6 +4,21 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](http://keepachangelog.com/)
 and this project adheres to [Semantic Versioning](http://semver.org/).
 
+## Unreleased
+
+### Changed
+
+- Deliver compiled ROS 2 controller/planner and robot descriptions in Docker
+  images; `install.sh` now prepares the application image.
+- Separate runtime dependencies from build tools, retain numerical model code
+  generation support, and verify installed runtime closure during image builds.
+- Record actual source revisions, setup-context content and original licenses
+  in the application image; support clean local and offline source builds.
+
+### Removed
+
+- WoLF Debian package generation/distribution and host ROS/workspace installation.
+
 ## wolf_controller - [0.1.5]
 
 ### Added

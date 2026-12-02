@@ -1,0 +1,20 @@
+# Runtime libraries and headers for first-use numerical model code generation.
+g++
+ca-certificates
+python3-pygame
+# Ubuntu 24.04 development and runtime dependencies.
+libeigen3-dev
+libboost-chrono-dev
+libboost-filesystem-dev
+libboost-serialization-dev
+libboost-system-dev
+libboost-thread-dev
+libreadline-dev
+liburdfdom-dev
+liboctomap-dev
+libassimp-dev
+libomp-dev
+libmpfr-dev
+python3-numpy
+python3-scipy
+python3-yaml

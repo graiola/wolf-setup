@@ -18,97 +18,160 @@ retained here alongside the current ROS 2 instructions.
 *These are research demonstrations from the project's history. They do not
 qualify the current ROS 2 deployment, hardware, navigation or arm integration.*
 
-## Start with controller and planner together
+## Run controller and planner together
 
-The supported setup is **Ubuntu 24.04, ROS 2 Jazzy and Gazebo Harmonic**.
-The normal installation includes the controller, default/adaptive MPC planner,
-its pinned numerical dependencies, and the Spot, Go1 and Vision60 descriptions:
+WoLF is delivered as a **Docker image with compiled ROS 2 code**. The image uses
+Ubuntu 24.04, ROS 2 Jazzy and Gazebo Harmonic. The normal image includes the
+controller, default/adaptive MPC planner, its pinned numerical dependencies,
+and the Spot, Go1 and Vision60 descriptions.
+
+With Docker Engine and Buildx available:
 
 ```bash
 git clone https://github.com/graiola/wolf-setup.git
 cd wolf-setup
-./install.sh --workspace "$HOME/wolf_ws"
-source "$HOME/wolf_ws/install/setup.bash"
-ros2 launch spot_description controller.launch.xml
+./install.sh
+./run_docker.sh --gui -- ros2 launch vision60_description controller.launch.xml
 ```
 
-The existing robot launch starts the controller and planner together. Use
-`go1_description` for Go1 or `vision60_description` for Vision60. All three live
-in `wolf_descriptions` and use `controller.launch.xml`; the same entrypoints are
-available through `./demos/locomotion.sh spot`, `go1` or `vision60`.
-Planner autostart means guarded MPC adoption **after an explicit
-operator stand-up**; installation and launch do not request stand-up or motion.
+`install.sh` builds and loads **`wolf-app:jazzy`** locally. It delegates to
+`support/build_docker.sh`; it does not install ROS or WoLF packages on the host.
+The build compiles public source inside Docker. There is no separate WoLF Debian
+package distribution, binary archive download or package compilation at container
+startup. These commands do not assume that a prebuilt registry image is already
+published. Image builds and robot qualification are separate gates.
+
+The description-owned launch starts controller and planner together. Use
+`spot_description` or `go1_description` for the other supported robots. All three
+live in `wolf_descriptions` and use `controller.launch.xml`. Planner autostart
+means guarded MPC adoption **after an explicit operator stand-up**; image
+preparation and launch do not request stand-up or motion.
 `planner_type:=adaptive` selects the adaptive planner.
 
-One normal `install/setup.bash` command loads the ROS underlay, workspace and
-planner numerical runtime. The installer does not change shell startup files.
-No external OCS2 workspace or ANYbotics terrain workspace is required; retained
-numerical source keeps its original licenses and attribution.
+The entrypoint loads `/opt/wolf_ws/install/setup.bash` and executes the command
+literally. Starting the image without a command opens Bash; it does not launch a
+robot. One normal setup chain loads the ROS underlay, workspace and numerical
+runtime. No external OCS2 workspace or ANYbotics terrain workspace is required.
 
-### Rebuild or choose a lightweight controller
+### What the compiled image contains
 
-```bash
-./support/build_workspace.sh --workspace "$HOME/wolf_ws" --test
-```
+| Installed location | Contents |
+| --- | --- |
+| `/opt/wolf_ws/install` | Compiled controller/planner, robot and sensor assets, ROS launch/configuration, installed numerical headers |
+| `/opt/wolf_ws/numerical` | Matching Pinocchio/HPP-FCL libraries, headers and numerical build receipts |
+| `/usr/share/wolf/source-revisions.json` | Actual WoLF HEAD, recursive gitlink status and a digest of the setup build context |
+| `/usr/share/wolf/licenses` | Original component and third-party license notices |
 
-The rebuild also selects controller and planner together. Existing build/install
-directories are preserved. For an explicitly smaller installation:
+A separate builder stage owns source checkouts, colcon build/log directories and
+numerical source/build caches. Those directories are not copied into the runtime
+image. Fixed install prefixes preserve ament hooks and library paths; moving a
+binary prefix to a different toolchain or location requires a rebuild.
 
-```bash
-./install.sh --workspace "$HOME/wolf_controller_ws" --controller-only
-source "$HOME/wolf_controller_ws/install/setup.bash"
-ros2 launch spot_description controller.launch.xml launch_planner:=false
-```
+**The planner still generates numerical model derivatives on first use.** The
+runtime deliberately retains C/C++ compilers, standard headers and installed
+CppAD/CppADCodeGen headers for that operation. WoLF packages are precompiled;
+this numerical model generation is distinct from building ROS packages. A new
+model or incompatible model cache can require generation again.
 
-Use `--controller-only` on subsequent rebuilds of that workspace as well. This
-selects a smaller build; it does not uninstall artifacts from an earlier paired
-build. The runtime opt-out `launch_planner:=false` is required when the planner
-is absent. The older `--with-planner` and `--fetch-solver-deps` switches remain
-accepted for existing automation, but are no longer needed. Contradictory
-controller-only, explicit-planner, fetch and offline requests are rejected.
-
-### Source ownership and dependencies
-
-`--install base` installs system/ROS dependencies only. `--install app` reuses
-an installed Jazzy environment. The default installs both. A new source checkout
-is cloned into `<workspace>/src/wolf`; every child comes from the exact submodule
-revision selected by that WoLF checkout. `--branch REF` selects a branch or tag
-only when creating the checkout. Existing checkouts are reused unchanged:
-there is no automatic pull, reset, deletion or submodule rewrite. Review and
-synchronize their pins yourself before rebuilding.
-An older paired checkout without the normal numerical environment hook is
-rejected with an update instruction; setup never rewrites it to upgrade it.
-
-The planner-owned installer prepares Pinocchio/HPP-FCL under
-`<workspace>/numerical`; the solver builds its pinned HPIPM/BLASFEO dependencies.
-`--numerical-prefix /absolute/path` selects an already provisioned compatible
-prefix. The normal ament environment hook remembers that selected prefix, so a
-second manual source command is unnecessary. Prefixes and toolchains are not
-arbitrarily relocatable: rebuild after moving them or changing their ABI.
-
-Use `--dry-run` to inspect commands. Unsupported ROS distributions and unsafe
-paths are rejected before installation. On another host OS, use the container
-instead of mixing Ubuntu packages or unrelated numerical environments.
-
-## Offline and prefetched builds
-
-After preparing the workspace and system dependencies on a connected host:
+The runner removes its container on exit, including its default model cache.
+To retain generated models between runs, use the existing workspace mount:
 
 ```bash
-./install.sh --workspace "$HOME/wolf_ws" --offline
+mkdir -p "$HOME/wolf-runtime"
+./run_docker.sh --workspace "$HOME/wolf-runtime" --gui -- \
+  env XDG_CACHE_HOME=/workspace/.cache \
+  ros2 launch vision60_description controller.launch.xml
 ```
 
-Offline installation reuses the existing pinned WoLF checkout, skips base
-package installation and checks the cached rosdep requirements without installing
-anything. It does not clone, update rosdep, or permit numerical dependency
-fetches. An absent prerequisite is an error, not a reason to access the network.
+Keep this runtime cache local to the same runtime machine and ABI. It is separate
+from the dependency **source** cache used for offline image builds below.
 
-The default dependency source/build cache is `<workspace>/.cache/wolf`.
-`--dependency-cache /absolute/path` selects a different cache. A complete
-numerical prefix is reused; otherwise the planner-owned installer builds from
-its prefetched sources without `--fetch`. For a new host, transfer the source
-checkouts below with their Git metadata and initialized pinned submodules;
-leave host-specific build directories behind:
+The final image build runs `support/verify_runtime.sh` in a fresh environment.
+It checks the installed controller plugin, planner executable, numerical headers,
+compiler probes and ELF dependency closure after loading normal setup. It does
+not launch a robot or qualify simulation, navigation or hardware behavior.
+
+### Build inputs and image publishing
+
+```bash
+./install.sh --dry-run
+./install.sh --branch master
+./install.sh --source /absolute/path/to/wolf --tag registry.example.com/team/wolf
+```
+
+`--branch` selects a public branch or tag when cloning the coordinated
+[WoLF repository](https://github.com/graiola/wolf); each child is taken from its
+recorded gitlink. A moving branch is resolved at build time. For a release, use
+`--source` with a **clean standalone clone checked out at a reviewed commit** and
+all recursive submodules at their exact pins. An external Git worktree is not a
+self-contained image input. Dirty checkouts and unsynchronized submodules are
+rejected before Docker starts. Source and dependency contexts are mounted
+read-only, copied into the builder, and never rewritten on the host.
+
+The descriptive metadata records the actual built HEAD and gitlinks, not the
+requested branch name. Its setup digest covers the copied setup context, so it
+also identifies local setup edits. It is not a second source manifest:
+`wolf/.gitmodules` and the selected repository's gitlinks remain authoritative.
+The ROS base image is pinned by digest in `dockerfiles/base/Dockerfile`; Ubuntu
+and ROS apt package versions are resolved when the dependency images are built.
+Rebuilding a source commit alone is therefore not a byte-for-byte image guarantee.
+Retain and deploy the qualified image by its immutable registry digest.
+
+The build internals are `wolf-runtime:jazzy` (runtime dependencies) and
+`wolf-base:jazzy` (extra build/test dependencies and cached rosdep metadata).
+The upstream ROS base can itself include development tools; the delivery boundary
+is the compiled install prefixes, with no WoLF source/build trees or startup build.
+`--image base` builds both dependency targets; `--image app` reuses them to build
+the compiled application. The default builds all three in dependency order.
+Every build explicitly selects `--builder default`, Docker's context-bound
+[`docker` driver](https://docs.docker.com/build/builders/#default-builder), so the
+application can resolve the dependency tags in the same daemon's image store.
+This does not change the globally selected builder. Isolated container/remote
+BuildKit drivers are outside this local image workflow. `--image app` checks that
+both dependency images exist before starting the build.
+`--tag PREFIX` changes the common image prefix. No build pushes an image unless
+`--push` is explicitly supplied. To publish only an already qualified app image,
+use the normal `docker tag` and `docker push` commands for your registry, then
+pass its digest to `run_docker.sh --image`.
+
+For an explicitly smaller controller build:
+
+```bash
+./install.sh --controller-only --tag wolf-controller
+./run_docker.sh --image wolf-controller-app:jazzy --gui -- \
+  ros2 launch vision60_description controller.launch.xml launch_planner:=false
+```
+
+This selects a controller-only application image. The dependency images still
+share the normal toolchain. The runtime opt-out `launch_planner:=false` is required
+when the planner is absent. Older `--with-planner`/`--fetch-solver-deps` switches
+remain accepted aliases for build automation; paired builds are already the
+default and conflicting mode requests are rejected.
+
+## Offline image builds
+
+Prepare **both dependency images**, a clean complete WoLF clone and the numerical
+source cache on a connected build machine first. Transfer the images using
+`docker save`/`docker load` when changing machines. Keep the matching architecture,
+ROS base and dependency versions. The target Docker builder must be able to use
+these local images; no registry pull is a substitute for missing offline inputs.
+
+```bash
+./install.sh --image base
+# After transferring/preparing the exact source graph and dependency cache:
+./install.sh --offline \
+  --source /absolute/path/to/wolf \
+  --dependency-cache /absolute/path/to/dependency-cache
+```
+
+Offline mode builds the app only, checks that both local dependency images exist,
+and disables networking in build steps. It checks cached rosdep requirements
+without apt installation or rosdep updates. Missing prerequisites are errors.
+`--offline` rejects `--push`; publish a qualified image separately when connected.
+A controller-only offline image does not require the numerical cache.
+
+Transfer dependency **source** checkouts with their Git metadata and initialized
+pinned submodules, not host-specific build products:
 
 | Cache path | Contents |
 | --- | --- |
@@ -117,60 +180,41 @@ leave host-specific build directories behind:
 | `qp/wolf_blasfeo-src` | Planner-pinned BLASFEO checkout |
 | `qp/wolf_hpipm-src` | Planner-pinned HPIPM checkout |
 
+The source cache can come from the planner owner's numerical installer and a
+prior paired build. The image copies only these source directories and compiles
+them against its own toolchain. The dependency image does not contain this cache.
 QP caches are checked against the planner's own immutable CMake declarations;
-setup does not maintain a second revision list. Installed QP libraries in the
-selected prefix can also satisfy the build. Offline CMake uses
-`FETCHCONTENT_FULLY_DISCONNECTED=ON`, so missing sources cannot trigger a
-download. Reuse binary prefixes only with their matching ROS/compiler/system
-ABI. The numerical install receipt records source revisions, patches, CMake
-configuration and shared-library closure.
+setup does not maintain a second revision list. Offline CMake uses
+`FETCHCONTENT_FULLY_DISCONNECTED=ON`, and the numerical installer runs without
+`--fetch`. The installed numerical receipt records revisions, patches,
+configuration and library closure.
 
-## Containers
-
-```bash
-./support/build_docker.sh
-./run_docker.sh --gui -- ros2 launch spot_description controller.launch.xml
-```
-
-The default local images are `wolf-base:jazzy` and `wolf-app:jazzy`, with
-controller and MPC included. `--controller-only` builds the smaller app image;
-launch it with `launch_planner:=false`. Builds use Docker Buildx and load the
-result locally. `--tag PREFIX` selects another image prefix, and only `--push`
-publishes images. No old binary archive is downloaded.
-
-To reuse a prepared source graph, pass `--source /absolute/path/to/wolf`.
-It must be a complete standalone clone with its own `.git/` directory and
-initialized submodules; an external Git worktree is not a self-contained image
-input. Named contexts are mounted read-only and copied inside the image. Host
-checkouts and caches are never edited. For an offline app build, first cache the
-base image and prepare the source graph/cache, then use:
-
-```bash
-./support/build_docker.sh --offline \
-  --source /absolute/path/to/wolf \
-  --dependency-cache /absolute/path/to/dependency-cache
-```
-
-Offline mode builds the app only, requires the local base image and disables
-networking in build steps. It copies only dependency source checkouts, not host
-build products or numerical libraries. A controller-only offline image does not
-need the numerical cache. The container entrypoint sources the same normal
-`install/setup.bash` used on the host.
+## Running and development
 
 The runner uses host DDS networking and IPC without privileged device access.
 `--gui` forwards an existing X11 display and its Xauthority file when provided;
 it does not disable display access controls. `--gpu` explicitly requests already
 configured NVIDIA container access. `--workspace /absolute/path` mounts a
-development directory at `/workspace`. The optional
-`support/install_docker.sh` installs Ubuntu's Docker, Buildx and Compose packages;
-it does not change host drivers or user group policy.
+development directory at `/workspace`. Commands after `--` retain their exact
+argument boundaries. The optional `support/install_docker.sh` installs Ubuntu's
+Docker, Buildx and Compose packages; it does not change drivers or group policy.
+
+The low-level `support/build_workspace.sh` remains the single source compiler
+used by the image builder and developer/test containers. It selects the same
+controller/planner closure, reuses the planner-owned numerical installer, and
+accepts `--test`, `--offline`, `--numerical-prefix` and `--dependency-cache`.
+Build and test an already prepared workspace **inside a builder container**;
+these helpers are not a host installation or deployment workflow. Tests are
+compiled and run when `--test` is selected, while ordinary image builds disable
+package test targets. `support/build_planner_ros2.sh` is a compatibility wrapper
+around this same build owner.
 
 ## Packages and adding a robot
 
 | Repository | Responsibility |
 | --- | --- |
 | [wolf](https://github.com/graiola/wolf) | Coordinated source revisions |
-| [wolf-setup](https://github.com/graiola/wolf-setup) | Installation and build tools |
+| [wolf-setup](https://github.com/graiola/wolf-setup) | Compiled Docker image preparation and run tools |
 | [wolf_descriptions](https://github.com/graiola/wolf_descriptions) | Public robot/sensor models and ROS 2 launch integration |
 | [wolf_controller](https://github.com/graiola/wolf_controller) | ROS 2 controller plugin and command interfaces |
 | [wolf_controller_core](https://github.com/graiola/wolf_controller_core) | Controller lifecycle and locomotion state machine |
@@ -224,26 +268,19 @@ third-party dependency keeps its own license and attribution. Historical
 research demonstrations are preserved without reinstating retired runtime
 features. See the [changelog](CHANGELOG.md) for the project's history.
 
-## Packaging and validation
-
-To build a Debian package with already installed build dependencies:
-
-```bash
-./support/build_debians.sh --package /absolute/path/to/ros/package \
-  --output /absolute/path/to/debs
-```
-
-Install bloom/debhelper and the package's dependencies first. Packaging uses a
-temporary copy, keeps normal shared-library/dependency checks, and does not
-install the output or modify `/opt/ros`. Unregistered source-owned dependencies
-need the project's release packaging workflow.
+## Validation
 
 ```bash
 python3 -m pytest tests
 ```
 
-Setup tests cover defaults, offline/cache behavior, argument/path handling,
-container source selection and preservation of existing work. Native source,
+Run the suite in a development environment with pytest, CMake and C/C++ compilers
+available; the builder dependencies provide the native tools.
+
+Setup tests cover image defaults, offline/cache behavior, literal argument/path
+handling, exact source selection, installed-loader success/rejection cases and
+preservation of existing work. Native compiler/loader fixtures exercise the
+shared verifier without claiming that a Docker image was built. Native source,
 image, simulator and hardware acceptance remain separate gates. The maintained
 graph excludes legacy navigation projects, wheeled controllers, Husky and the
 old runtime GUI/logger. Current source and native validation boundaries belong

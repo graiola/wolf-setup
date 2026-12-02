@@ -1,5 +1,6 @@
 ARG BASE_IMAGE=wolf-base:jazzy
-FROM ${BASE_IMAGE}
+ARG RUNTIME_IMAGE=wolf-runtime:jazzy
+FROM ${BASE_IMAGE} AS builder
 ARG WOLF_REF=master
 ARG CONTROLLER_ONLY=false
 ARG OFFLINE=false
@@ -9,7 +10,7 @@ COPY . /opt/wolf-setup
 SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
 RUN --mount=type=bind,from=wolf_source,target=/mnt/wolf-source,ro \
     --mount=type=bind,from=wolf_dependencies,target=/mnt/wolf-dependencies,ro \
-    args=(--install app --ros jazzy --branch "$WOLF_REF" --workspace /opt/wolf_ws); \
+    args=(--branch "$WOLF_REF" --workspace /opt/wolf_ws); \
     if [[ "$CONTROLLER_ONLY" == true ]]; then args+=(--controller-only); fi; \
     if [[ "$OFFLINE" == true ]]; then args+=(--offline); fi; \
     if [[ "$LOCAL_SOURCE" == true ]]; then \
@@ -29,6 +30,26 @@ RUN --mount=type=bind,from=wolf_source,target=/mnt/wolf-source,ro \
       done; \
       chown -R "$(id -u):$(id -g)" /opt/wolf_ws/.cache/wolf; \
     fi; \
-    /opt/wolf-setup/install.sh "${args[@]}"
-ENTRYPOINT ["/opt/wolf-setup/dockerfiles/entrypoint.sh"]
+    /opt/wolf-setup/support/build_image_workspace.sh "${args[@]}"; \
+    mkdir -p /opt/wolf_ws/numerical; \
+    python3 /opt/wolf-setup/support/collect_image_metadata.py \
+      --workspace /opt/wolf_ws --setup /opt/wolf-setup --output /opt/wolf-image-metadata
+
+# Stable absolute prefixes preserve ament hooks, numerical library paths and
+# installed model-code-generation headers. Source/build caches stay in builder.
+FROM ${RUNTIME_IMAGE} AS runtime
+ARG CONTROLLER_ONLY=false
+LABEL org.opencontainers.image.source="https://github.com/graiola/wolf"
+COPY --from=builder /opt/wolf_ws/install /opt/wolf_ws/install
+COPY --from=builder /opt/wolf_ws/numerical /opt/wolf_ws/numerical
+COPY --from=builder /opt/wolf-image-metadata /usr/share/wolf
+COPY dockerfiles/entrypoint.sh /usr/local/bin/wolf-entrypoint
+COPY support/verify_runtime.sh /tmp/verify_runtime.sh
+SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
+RUN args=(--install /opt/wolf_ws/install --numerical-prefix /opt/wolf_ws/numerical); \
+    if [[ "$CONTROLLER_ONLY" == true ]]; then args+=(--controller-only); fi; \
+    /tmp/verify_runtime.sh "${args[@]}"; \
+    rm /tmp/verify_runtime.sh
+WORKDIR /workspace
+ENTRYPOINT ["/usr/local/bin/wolf-entrypoint"]
 CMD ["bash"]

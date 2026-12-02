@@ -1,5 +1,8 @@
 .git
 __pycache__
+.pytest_cache
+.cache
+.venv
 *.pyc
 *.deb
 *.zip

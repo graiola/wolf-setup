@@ -1,0 +1,142 @@
+"""Exercise the shared image verifier with native ELF/loader/compiler fixtures.
+
+These are installed-layout regression tests, not Docker-image qualification.
+ROS package discovery is a fixture; shared libraries and compiler probes are real.
+"""
+
+import os
+from pathlib import Path
+import shlex
+import shutil
+import subprocess
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def compile_shared(output, code, *arguments):
+    compiler = shutil.which("cc")
+    if not compiler:
+        pytest.skip("A C compiler is required for native installed-loader fixtures")
+    output.parent.mkdir(parents=True, exist_ok=True)
+    subprocess.run([compiler, "-x", "c", "-fPIC", "-shared", "-o", str(output), "-", *arguments],
+                   input=code, text=True, capture_output=True, check=True, timeout=30)
+
+
+def runtime_layout(root, *, merged=True, paired=True, numerical_hook=True):
+    install = root / "installed workspace"
+    numerics = root / "numerics"
+    install.mkdir(parents=True)
+    prefixes = {name: install if merged else install / name for name in (
+        "wolf_controller", "wolf_planner", "wolf_planner_mpc")}
+    controller = prefixes["wolf_controller"] / "lib/libwolf_controller.so"
+    if paired:
+        compile_shared(numerics / "lib/libfixture.so", "double dependency(void) { return 1.; }")
+        compile_shared(controller, "extern double dependency(void); double controller(void) { return dependency(); }",
+                       "-L" + str(numerics / "lib"), "-lfixture")
+        for library in ("libpinocchio.so", "libhpp-fcl.so"):
+            compile_shared(numerics / "lib" / library, "double numerical(void) { return 1.; }")
+        node = prefixes["wolf_planner"] / "lib/wolf_planner/wolf_planner_node"
+        node.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile("/bin/true", node)
+        node.chmod(0o755)
+        for header in ("cppad/cppad.hpp", "cppad/cg.hpp", "cppad/cg/cppadcg.hpp"):
+            path = prefixes["wolf_planner_mpc"] / "include" / header
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("// Fixture model-codegen header; real headers are checked in image builds.\n")
+    else:
+        compile_shared(controller, "double controller(void) { return 1.; }")
+    plugin = prefixes["wolf_controller"] / "share/wolf_controller/wolf_controller_plugin.xml"
+    plugin.parent.mkdir(parents=True, exist_ok=True)
+    plugin.write_text('<library path="wolf_controller"/>\n')
+    bin_dir = root / "fixture-bin"
+    bin_dir.mkdir()
+    ros2 = bin_dir / "ros2"
+    ros2.write_text("#!/bin/bash\nset -eu\n[[ $1 == pkg && $2 == prefix ]] || exit 99\ncase $3 in\n" +
+                    "".join(f"{name}) printf '%s\\n' {shlex.quote(str(prefix))} ;;\n" for name, prefix in prefixes.items()) +
+                    "*) exit 1 ;;\nesac\n")
+    ros2.chmod(0o755)
+    setup = "export ROS_VERSION=2 ROS_DISTRO=jazzy\n" + f"export PATH={shlex.quote(str(bin_dir))}:$PATH\n"
+    if numerical_hook:
+        setup += f"export LD_LIBRARY_PATH={shlex.quote(str(numerics / 'lib'))}\n"
+    (install / "setup.bash").write_text(setup)
+    return install, numerics, prefixes, bin_dir
+
+
+def verify(install, numerics, *arguments, env=None):
+    return subprocess.run(["bash", str(ROOT / "support/verify_runtime.sh"), "--install", str(install),
+                           "--numerical-prefix", str(numerics), *arguments],
+                          capture_output=True, text=True, timeout=30, env=env)
+
+
+@pytest.mark.parametrize("merged", [True, False])
+def test_fresh_installed_paired_runtime_closes_with_native_libraries(tmp_path, merged):
+    install, numerics, _, _ = runtime_layout(tmp_path, merged=merged)
+    result = verify(install, numerics, env={**os.environ, "ROS_VERSION": "1", "ROS_DISTRO": "noetic",
+                                         "LD_LIBRARY_PATH": "/unrelated/builder/libraries"})
+    assert result.returncode == 0, result.stderr
+    assert "Verified 5 installed ELF artifacts; controller_only=false" in result.stdout
+
+
+def test_controller_only_runtime_does_not_require_numerics_or_planner(tmp_path):
+    install, numerics, _, _ = runtime_layout(tmp_path, paired=False)
+    result = verify(install, numerics, "--controller-only")
+    assert result.returncode == 0, result.stderr
+    assert "Verified 1 installed ELF artifacts; controller_only=true" in result.stdout
+
+
+@pytest.mark.parametrize("problem", ["missing_setup", "missing_planner", "missing_header", "missing_library",
+                                    "non_elf_controller", "non_executable_planner", "broken_compiler"])
+def test_incomplete_installed_runtime_is_rejected(tmp_path, problem):
+    install, numerics, prefixes, bin_dir = runtime_layout(tmp_path)
+    node = prefixes["wolf_planner"] / "lib/wolf_planner/wolf_planner_node"
+    if problem == "missing_setup":
+        (install / "setup.bash").unlink()
+    elif problem == "missing_planner":
+        node.unlink()
+    elif problem == "missing_header":
+        (prefixes["wolf_planner_mpc"] / "include/cppad/cg.hpp").unlink()
+    elif problem == "missing_library":
+        (numerics / "lib/libfixture.so").unlink()
+    elif problem == "non_elf_controller":
+        (prefixes["wolf_controller"] / "lib/libwolf_controller.so").write_text("source is not a compiled plugin\n")
+    elif problem == "non_executable_planner":
+        node.chmod(0o644)
+    else:
+        compiler = bin_dir / "g++"
+        compiler.write_text("#!/bin/sh\necho 'unusable compiler' >&2\nexit 1\n")
+        compiler.chmod(0o755)
+    result = verify(install, numerics)
+    assert result.returncode != 0
+    assert "Verified" not in result.stdout
+    if problem == "missing_library":
+        assert "libfixture.so => not found" in result.stderr
+
+
+def test_inherited_library_path_cannot_hide_a_missing_numerical_hook(tmp_path):
+    install, numerics, _, _ = runtime_layout(tmp_path, numerical_hook=False)
+    result = verify(install, numerics, env={**os.environ, "LD_LIBRARY_PATH": str(numerics / "lib")})
+    assert result.returncode != 0
+    assert "libfixture.so => not found" in result.stderr
+
+
+def test_underlay_package_cannot_replace_the_installed_controller(tmp_path):
+    install, numerics, _, bin_dir = runtime_layout(tmp_path, paired=False)
+    foreign = tmp_path / "foreign-install"
+    foreign.mkdir()
+    (bin_dir / "ros2").write_text("#!/bin/sh\nprintf '%s\\n' " + shlex.quote(str(foreign)) + "\n")
+    result = verify(install, numerics, "--controller-only")
+    assert result.returncode != 0
+    assert "outside the supplied install" in result.stderr and "Verified" not in result.stdout
+
+
+def test_failed_artifact_discovery_never_passes_partial_closure(tmp_path):
+    install, numerics, prefixes, bin_dir = runtime_layout(tmp_path, paired=False)
+    find = bin_dir / "find"
+    find.write_text("#!/bin/sh\nprintf '%s\\0' " + shlex.quote(str(prefixes["wolf_controller"] / "lib/libwolf_controller.so")) +
+                    "\necho 'unreadable directory' >&2\nexit 1\n")
+    find.chmod(0o755)
+    result = verify(install, numerics, "--controller-only")
+    assert result.returncode != 0
+    assert "unreadable directory" in result.stderr and "Verified" not in result.stdout

@@ -34,7 +34,7 @@ while (($#)); do
     *) fail "Unknown option: $1" ;;
   esac
 done
-(("${#robot_names[@]}")) || robot_names=(spot go1 vision60)
+if (("${#robot_names[@]}" == 0)); then robot_names=(spot go1 vision60); fi
 for prefix in "$install_prefix" "$numerical_prefix"; do
   [[ "$prefix" == /* && "$prefix" != / ]] || fail "Prefixes must be absolute non-root paths."
 done

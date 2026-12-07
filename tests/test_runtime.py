@@ -61,7 +61,7 @@ def runtime_layout(root, *, merged=True, paired=True, numerical_hook=True):
         package = f"{robot}_description"
         launch = prefixes[package] / f"share/{package}/launch/controller.launch.xml"
         launch.parent.mkdir(parents=True, exist_ok=True)
-        launch.write_text("<launch/>\\n")
+        launch.write_text("<launch/>\n")
     bin_dir = root / "fixture-bin"
     bin_dir.mkdir()
     ros2 = bin_dir / "ros2"

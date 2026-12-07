@@ -5,15 +5,17 @@ set -euo pipefail
 fail() { printf 'wolf-runtime: %s\n' "$*" >&2; exit 2; }
 usage() {
   cat <<EOF
-Usage: $0 --install PATH --numerical-prefix PATH [--controller-only]
-Check installed ROS 2 artifacts and ELF dependencies in a fresh environment.
-Paired builds also check numerical libraries and compile model-codegen headers.
+Usage: $0 --install PATH --numerical-prefix PATH [--controller-only] [--robot NAME]...
+Check installed ROS 2 artifacts, selected robot launches and ELF dependencies.
+Paired builds also check both planner plugins, numerical libraries and model-codegen.
+By default verify Spot, Go1 and Vision60; --robot selects a subset for consumers.
 Accepts both merged and isolated colcon install layouts. Does not launch ROS nodes.
 EOF
 }
 install_prefix=""
 numerical_prefix=""
 controller_only=false
+robot_names=()
 while (($#)); do
   case "$1" in
     --install|--numerical-prefix)
@@ -21,10 +23,18 @@ while (($#)); do
       case "$1" in --install) install_prefix=$2 ;; --numerical-prefix) numerical_prefix=$2 ;; esac
       shift 2 ;;
     --controller-only) controller_only=true; shift ;;
+    --robot)
+      (($# >= 2)) && [[ -n "$2" && "$2" != -* ]] || fail "Missing value for --robot"
+      case "$2" in
+        spot|go1|vision60) robot_names+=("$2") ;;
+        *) fail "Unsupported robot: $2" ;;
+      esac
+      shift 2 ;;
     -h|--help) usage; exit 0 ;;
     *) fail "Unknown option: $1" ;;
   esac
 done
+(("${#robot_names[@]}")) || robot_names=(spot go1 vision60)
 for prefix in "$install_prefix" "$numerical_prefix"; do
   [[ "$prefix" == /* && "$prefix" != / ]] || fail "Prefixes must be absolute non-root paths."
 done
@@ -33,12 +43,14 @@ done
 # Inherited builder prefixes can hide missing ament hooks or runtime libraries.
 # Source only the installed setup chain, as the deployed entrypoint will do.
 env -i HOME="${HOME:-/tmp}" LANG=C.UTF-8 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
-  /bin/bash -s -- "$install_prefix" "$numerical_prefix" "$controller_only" <<'RUNTIME'
+  /bin/bash -s -- "$install_prefix" "$numerical_prefix" "$controller_only" "${robot_names[@]}" <<'RUNTIME'
 set -eo pipefail
 fail() { printf 'wolf-runtime: %s\n' "$*" >&2; exit 2; }
 install_prefix=$(realpath "$1")
 numerical_prefix=$(realpath -m "$2")
 controller_only=$3
+shift 3
+robot_names=("$@")
 source "$install_prefix/setup.bash"
 set -u
 [[ "${ROS_VERSION:-}" == 2 && "${ROS_DISTRO:-}" == jazzy ]] || fail "Installed setup must load ROS 2 Jazzy."
@@ -58,6 +70,13 @@ require_elf() { require_file "$1"; is_elf "$1" || fail "Installed artifact is no
 controller_prefix=$(package_prefix wolf_controller)
 require_elf "$controller_prefix/lib/libwolf_controller.so"
 require_file "$controller_prefix/share/wolf_controller/wolf_controller_plugin.xml"
+# Reject images that contain the controller binary but not their advertised
+# robot launch adapters. Tactix can narrow this check with --robot vision60.
+for robot in "${robot_names[@]}"; do
+  description_package="${robot}_description"
+  description_prefix=$(package_prefix "$description_package")
+  require_file "$description_prefix/share/$description_package/launch/controller.launch.xml"
+done
 roots=("$install_prefix")
 temporary=$(mktemp -d)
 trap 'rm -rf -- "$temporary"' EXIT
@@ -65,6 +84,11 @@ if [[ "$controller_only" != true ]]; then
   planner_prefix=$(package_prefix wolf_planner)
   mpc_prefix=$(package_prefix wolf_planner_mpc)
   require_elf "$planner_prefix/lib/wolf_planner/wolf_planner_node"
+  for planner_variant in default adaptive; do
+    plugin_package="wolf_planner_$planner_variant"
+    plugin_prefix=$(package_prefix "$plugin_package")
+    require_elf "$plugin_prefix/lib/lib$plugin_package.so"
+  done
   [[ -x "$planner_prefix/lib/wolf_planner/wolf_planner_node" ]] || fail "Planner node is not executable."
   for library in libpinocchio.so libhpp-fcl.so; do require_elf "$numerical_prefix/lib/$library"; done
   for header in cppad/cppad.hpp cppad/cg.hpp cppad/cg/cppadcg.hpp; do

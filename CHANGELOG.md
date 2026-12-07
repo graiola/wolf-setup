@@ -14,6 +14,8 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
   generation support, and verify installed runtime closure during image builds.
 - Record actual source revisions, setup-context content and original licenses
   in the application image; support clean local and offline source builds.
+- Reject installed images missing a selected robot's controller launch or either
+  paired MPC plugin; support narrowing the robot check for managed consumers.
 
 ### Removed
 

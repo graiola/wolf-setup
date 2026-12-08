@@ -52,6 +52,9 @@ def runtime_layout(root, *, merged=True, paired=True, numerical_hook=True):
         for plugin_name in ("wolf_planner_default", "wolf_planner_adaptive"):
             compile_shared(prefixes[plugin_name] / "lib" / f"lib{plugin_name}.so",
                            "int planner_plugin(void) { return 1; }")
+            xml = prefixes[plugin_name] / f"share/{plugin_name}/{plugin_name}_plugins.xml"
+            xml.parent.mkdir(parents=True, exist_ok=True)
+            xml.write_text(f'<library path="{plugin_name}"/>\\n')
     else:
         compile_shared(controller, "double controller(void) { return 1.; }")
     plugin = prefixes["wolf_controller"] / "share/wolf_controller/wolf_controller_plugin.xml"
@@ -100,6 +103,7 @@ def test_controller_only_runtime_does_not_require_numerics_or_planner(tmp_path):
 
 @pytest.mark.parametrize("problem", ["missing_setup", "missing_planner",
                                     "missing_planner_default", "missing_planner_adaptive",
+                                    "missing_planner_default_xml", "missing_planner_adaptive_xml",
                                     "missing_vision60_launch", "missing_go1_launch",
                                     "missing_header", "missing_library",
                                     "non_elf_controller", "non_executable_planner", "broken_compiler"])
@@ -112,6 +116,9 @@ def test_incomplete_installed_runtime_is_rejected(tmp_path, problem):
         node.unlink()
     elif problem in ("missing_planner_default", "missing_planner_adaptive"):
         (prefixes[problem] / "lib" / f"lib{problem}.so").unlink()
+    elif problem in ("missing_planner_default_xml", "missing_planner_adaptive_xml"):
+        plugin = problem[len("missing_"):-len("_xml")]
+        (prefixes[plugin] / f"share/{plugin}/{plugin}_plugins.xml").unlink()
     elif problem in ("missing_vision60_launch", "missing_go1_launch"):
         robot = problem[len("missing_"):-len("_launch")]
         package = f"{robot}_description"

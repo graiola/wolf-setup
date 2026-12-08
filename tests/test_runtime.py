@@ -54,7 +54,7 @@ def runtime_layout(root, *, merged=True, paired=True, numerical_hook=True):
                            "int planner_plugin(void) { return 1; }")
             xml = prefixes[plugin_name] / f"share/{plugin_name}/{plugin_name}_plugins.xml"
             xml.parent.mkdir(parents=True, exist_ok=True)
-            xml.write_text(f'<library path="{plugin_name}"/>\\n')
+            xml.write_text(f'<library path="{plugin_name}"/>\n')
     else:
         compile_shared(controller, "double controller(void) { return 1.; }")
     plugin = prefixes["wolf_controller"] / "share/wolf_controller/wolf_controller_plugin.xml"

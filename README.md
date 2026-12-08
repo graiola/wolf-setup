@@ -88,7 +88,8 @@ from the dependency **source** cache used for offline image builds below.
 
 The final image build runs `support/verify_runtime.sh` in a fresh environment.
 It checks the installed controller plugin, Spot/Go1/Vision60 launch adapters,
-both default/adaptive planner plugins, planner executable, numerical headers,
+both default/adaptive planner libraries and their pluginlib XML descriptors,
+planner executable, numerical headers,
 compiler probes and ELF dependency closure after loading normal setup.
 Consumers staging only one robot, such as a Tactix Vision60 provider image,
 can pass `--robot vision60` to narrow the description check; the default checks

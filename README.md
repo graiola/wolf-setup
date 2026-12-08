@@ -87,9 +87,15 @@ Keep this runtime cache local to the same runtime machine and ABI. It is separat
 from the dependency **source** cache used for offline image builds below.
 
 The final image build runs `support/verify_runtime.sh` in a fresh environment.
-It checks the installed controller plugin, planner executable, numerical headers,
-compiler probes and ELF dependency closure after loading normal setup. It does
-not launch a robot or qualify simulation, navigation or hardware behavior.
+It checks the installed controller plugin, Spot/Go1/Vision60 launch adapters,
+both default/adaptive planner libraries and their pluginlib XML descriptors,
+planner executable, numerical headers,
+compiler probes and ELF dependency closure after loading normal setup.
+Consumers staging only one robot, such as a Tactix Vision60 provider image,
+can pass `--robot vision60` to narrow the description check; the default checks
+all three models. Controller-only images do not require any planner packages.
+These are installed-layout checks, not a robot launch, image qualification,
+navigation acceptance or hardware evidence.
 
 ### Build inputs and image publishing
 

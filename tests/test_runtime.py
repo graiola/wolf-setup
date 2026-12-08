@@ -28,8 +28,12 @@ def runtime_layout(root, *, merged=True, paired=True, numerical_hook=True):
     install = root / "installed workspace"
     numerics = root / "numerics"
     install.mkdir(parents=True)
-    prefixes = {name: install if merged else install / name for name in (
-        "wolf_controller", "wolf_planner", "wolf_planner_mpc")}
+    package_names = ("wolf_controller", "spot_description", "go1_description",
+                     "vision60_description")
+    if paired:
+        package_names += ("wolf_planner", "wolf_planner_mpc",
+                          "wolf_planner_default", "wolf_planner_adaptive")
+    prefixes = {name: install if merged else install / name for name in package_names}
     controller = prefixes["wolf_controller"] / "lib/libwolf_controller.so"
     if paired:
         compile_shared(numerics / "lib/libfixture.so", "double dependency(void) { return 1.; }")
@@ -45,11 +49,22 @@ def runtime_layout(root, *, merged=True, paired=True, numerical_hook=True):
             path = prefixes["wolf_planner_mpc"] / "include" / header
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text("// Fixture model-codegen header; real headers are checked in image builds.\n")
+        for plugin_name in ("wolf_planner_default", "wolf_planner_adaptive"):
+            compile_shared(prefixes[plugin_name] / "lib" / f"lib{plugin_name}.so",
+                           "int planner_plugin(void) { return 1; }")
+            xml = prefixes[plugin_name] / f"share/{plugin_name}/{plugin_name}_plugins.xml"
+            xml.parent.mkdir(parents=True, exist_ok=True)
+            xml.write_text(f'<library path="{plugin_name}"/>\n')
     else:
         compile_shared(controller, "double controller(void) { return 1.; }")
     plugin = prefixes["wolf_controller"] / "share/wolf_controller/wolf_controller_plugin.xml"
     plugin.parent.mkdir(parents=True, exist_ok=True)
     plugin.write_text('<library path="wolf_controller"/>\n')
+    for robot in ("spot", "go1", "vision60"):
+        package = f"{robot}_description"
+        launch = prefixes[package] / f"share/{package}/launch/controller.launch.xml"
+        launch.parent.mkdir(parents=True, exist_ok=True)
+        launch.write_text("<launch/>\n")
     bin_dir = root / "fixture-bin"
     bin_dir.mkdir()
     ros2 = bin_dir / "ros2"
@@ -76,7 +91,7 @@ def test_fresh_installed_paired_runtime_closes_with_native_libraries(tmp_path, m
     result = verify(install, numerics, env={**os.environ, "ROS_VERSION": "1", "ROS_DISTRO": "noetic",
                                          "LD_LIBRARY_PATH": "/unrelated/builder/libraries"})
     assert result.returncode == 0, result.stderr
-    assert "Verified 5 installed ELF artifacts; controller_only=false" in result.stdout
+    assert "Verified 7 installed ELF artifacts; controller_only=false" in result.stdout
 
 
 def test_controller_only_runtime_does_not_require_numerics_or_planner(tmp_path):
@@ -86,7 +101,11 @@ def test_controller_only_runtime_does_not_require_numerics_or_planner(tmp_path):
     assert "Verified 1 installed ELF artifacts; controller_only=true" in result.stdout
 
 
-@pytest.mark.parametrize("problem", ["missing_setup", "missing_planner", "missing_header", "missing_library",
+@pytest.mark.parametrize("problem", ["missing_setup", "missing_planner",
+                                    "missing_planner_default", "missing_planner_adaptive",
+                                    "missing_planner_default_xml", "missing_planner_adaptive_xml",
+                                    "missing_vision60_launch", "missing_go1_launch",
+                                    "missing_header", "missing_library",
                                     "non_elf_controller", "non_executable_planner", "broken_compiler"])
 def test_incomplete_installed_runtime_is_rejected(tmp_path, problem):
     install, numerics, prefixes, bin_dir = runtime_layout(tmp_path)
@@ -95,6 +114,15 @@ def test_incomplete_installed_runtime_is_rejected(tmp_path, problem):
         (install / "setup.bash").unlink()
     elif problem == "missing_planner":
         node.unlink()
+    elif problem in ("missing_planner_default", "missing_planner_adaptive"):
+        (prefixes[problem] / "lib" / f"lib{problem}.so").unlink()
+    elif problem in ("missing_planner_default_xml", "missing_planner_adaptive_xml"):
+        plugin = problem[len("missing_"):-len("_xml")]
+        (prefixes[plugin] / f"share/{plugin}/{plugin}_plugins.xml").unlink()
+    elif problem in ("missing_vision60_launch", "missing_go1_launch"):
+        robot = problem[len("missing_"):-len("_launch")]
+        package = f"{robot}_description"
+        (prefixes[package] / f"share/{package}/launch/controller.launch.xml").unlink()
     elif problem == "missing_header":
         (prefixes["wolf_planner_mpc"] / "include/cppad/cg.hpp").unlink()
     elif problem == "missing_library":
@@ -140,3 +168,47 @@ def test_failed_artifact_discovery_never_passes_partial_closure(tmp_path):
     result = verify(install, numerics, "--controller-only")
     assert result.returncode != 0
     assert "unreadable directory" in result.stderr and "Verified" not in result.stdout
+
+
+def test_selected_robot_checks_only_its_declared_launch(tmp_path):
+    install, numerics, prefixes, _ = runtime_layout(tmp_path, paired=False)
+    (prefixes["spot_description"] / "share/spot_description/launch/controller.launch.xml").unlink()
+    subset = verify(install, numerics, "--controller-only", "--robot", "vision60")
+    assert subset.returncode == 0, subset.stderr
+    all_robots = verify(install, numerics, "--controller-only")
+    assert all_robots.returncode != 0
+    assert "spot_description" in all_robots.stderr
+
+
+@pytest.mark.parametrize("arguments, expected", [
+    (("--robot", "husky"), "Unsupported robot: husky"),
+    (("--robot",), "Missing value for --robot"),
+])
+def test_robot_selection_rejects_unsupported_or_missing_arguments(tmp_path, arguments, expected):
+    install, numerics, _, _ = runtime_layout(tmp_path, paired=False)
+    result = verify(install, numerics, "--controller-only", *arguments)
+    assert result.returncode == 2
+    assert expected in result.stderr
+    assert "Verified" not in result.stdout
+
+
+def test_missing_description_registration_is_not_masked_by_other_packages(tmp_path):
+    install, numerics, _, bin_dir = runtime_layout(tmp_path, paired=False)
+    ros2 = bin_dir / "ros2"
+    ros2.write_text(ros2.read_text().replace("vision60_description)", "retired_vision60)"))
+    result = verify(install, numerics, "--controller-only", "--robot", "vision60")
+    assert result.returncode != 0
+    assert "Missing installed package: vision60_description" in result.stderr
+
+
+def test_underlay_planner_plugin_cannot_replace_the_selected_build(tmp_path):
+    install, numerics, prefixes, bin_dir = runtime_layout(tmp_path, merged=False)
+    foreign = tmp_path / "foreign-plugin"
+    foreign.mkdir()
+    ros2 = bin_dir / "ros2"
+    installed = shlex.quote(str(prefixes["wolf_planner_default"]))
+    ros2.write_text(ros2.read_text().replace(installed, shlex.quote(str(foreign))))
+    result = verify(install, numerics)
+    assert result.returncode != 0
+    assert "outside the supplied install" in result.stderr
+    assert "wolf_planner_default" in result.stderr

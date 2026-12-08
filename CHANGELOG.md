@@ -15,7 +15,8 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 - Record actual source revisions, setup-context content and original licenses
   in the application image; support clean local and offline source builds.
 - Reject installed images missing a selected robot's controller launch or either
-  paired MPC plugin; support narrowing the robot check for managed consumers.
+  paired MPC plugin or its pluginlib XML; support narrowing the robot check
+  for managed consumers.
 
 ### Removed
 

@@ -88,6 +88,7 @@ if [[ "$controller_only" != true ]]; then
     plugin_package="wolf_planner_$planner_variant"
     plugin_prefix=$(package_prefix "$plugin_package")
     require_elf "$plugin_prefix/lib/lib$plugin_package.so"
+    require_file "$plugin_prefix/share/$plugin_package/${plugin_package}_plugins.xml"
   done
   [[ -x "$planner_prefix/lib/wolf_planner/wolf_planner_node" ]] || fail "Planner node is not executable."
   for library in libpinocchio.so libhpp-fcl.so; do require_elf "$numerical_prefix/lib/$library"; done

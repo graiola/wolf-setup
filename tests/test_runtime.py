@@ -9,6 +9,7 @@ from pathlib import Path
 import shlex
 import shutil
 import subprocess
+import xml.etree.ElementTree as ET
 
 import pytest
 
@@ -211,3 +212,55 @@ def test_underlay_planner_plugin_cannot_replace_the_selected_build(tmp_path):
     assert result.returncode != 0
     assert "outside the supplied install" in result.stderr
     assert "wolf_planner_default" in result.stderr
+
+
+@pytest.mark.parametrize("defect", [None, "missing_arm_interface", "missing_mesh"])
+def test_opt_in_spot_kinova_verifies_installed_model_closure(tmp_path, defect):
+    install, numerics, _, bin_dir = runtime_layout(tmp_path, paired=False)
+    ros2 = bin_dir / "ros2"
+    cases = "".join(f"{package}) printf '%s\\n' {shlex.quote(str(install))} ;;\n"
+                    for package in ("kinova_description", "wolf_description_utils", "sensors_description"))
+    ros2.write_text(ros2.read_text().replace("*) exit 1 ;;", cases + "*) exit 1 ;;"))
+
+    share = install / "share"
+    robots = share / "spot_description/robots"
+    robots.mkdir()
+    mesh = share / "kinova_description/meshes/link.stl"
+    mesh.parent.mkdir(parents=True)
+    if defect != "missing_mesh":
+        mesh.write_text("mesh fixture\n")
+
+    joints = [f"leg_joint_{index}" for index in range(12)]
+    joints += [f"kinova_joint_{index}" for index in range(1, 5)]
+    robot = ET.Element("robot", name="spot")
+    tip = ET.SubElement(robot, "link", name="kinova_end_effector")
+    geometry = ET.SubElement(ET.SubElement(tip, "visual"), "geometry")
+    ET.SubElement(geometry, "mesh", filename="package://kinova_description/meshes/link.stl")
+    control = ET.SubElement(robot, "ros2_control")
+    semantic = ET.Element("robot", name="spot")
+    rest = ET.SubElement(semantic, "group_state", name="standdown")
+    for name in joints:
+        ET.SubElement(robot, "joint", name=name, type="revolute")
+        ET.SubElement(rest, "joint", name=name, value="0")
+        if defect == "missing_arm_interface" and name == "kinova_joint_4":
+            continue
+        joint = ET.SubElement(control, "joint", name=name)
+        ET.SubElement(joint, "command_interface", name="effort")
+        for state in ("effort", "position", "velocity"):
+            ET.SubElement(joint, "state_interface", name=state)
+
+    ET.ElementTree(robot).write(robots / "spot.urdf.xacro")
+    ET.ElementTree(semantic).write(robots / "spot_kinova.srdf.xacro")
+    xacro = bin_dir / "xacro"
+    xacro.write_text('#!/bin/sh\nset -eu\ncat "$1"\n')
+    xacro.chmod(0o755)
+    result = verify(install, numerics, "--controller-only", "--robot", "spot-kinova")
+    if defect == "missing_arm_interface":
+        assert result.returncode != 0
+        assert "16 named actuator joints" in result.stderr
+    elif defect == "missing_mesh":
+        assert result.returncode != 0
+        assert "missing or invalid installed Kinova asset" in result.stderr
+    else:
+        assert result.returncode == 0, result.stderr
+        assert "Verified installed Spot+Kinova model with 16 actuator interfaces" in result.stdout

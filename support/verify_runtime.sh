@@ -9,6 +9,7 @@ Usage: $0 --install PATH --numerical-prefix PATH [--controller-only] [--robot NA
 Check installed ROS 2 artifacts, selected robot launches and ELF dependencies.
 Paired builds also check both planner plugins, numerical libraries and model-codegen.
 By default verify Spot, Go1 and Vision60; --robot selects a subset for consumers.
+Select --robot spot-kinova to expand the installed arm model and check its assets.
 Accepts both merged and isolated colcon install layouts. Does not launch ROS nodes.
 EOF
 }
@@ -26,7 +27,7 @@ while (($#)); do
     --robot)
       (($# >= 2)) && [[ -n "$2" && "$2" != -* ]] || fail "Missing value for --robot"
       case "$2" in
-        spot|go1|vision60) robot_names+=("$2") ;;
+        spot|go1|vision60|spot-kinova) robot_names+=("$2") ;;
         *) fail "Unsupported robot: $2" ;;
       esac
       shift 2 ;;
@@ -70,16 +71,67 @@ require_elf() { require_file "$1"; is_elf "$1" || fail "Installed artifact is no
 controller_prefix=$(package_prefix wolf_controller)
 require_elf "$controller_prefix/lib/libwolf_controller.so"
 require_file "$controller_prefix/share/wolf_controller/wolf_controller_plugin.xml"
-# Reject images that contain the controller binary but not their advertised
-# robot launch adapters. Tactix can narrow this check with --robot vision60.
-for robot in "${robot_names[@]}"; do
-  description_package="${robot}_description"
-  description_prefix=$(package_prefix "$description_package")
-  require_file "$description_prefix/share/$description_package/launch/controller.launch.xml"
-done
 roots=("$install_prefix")
 temporary=$(mktemp -d)
 trap 'rm -rf -- "$temporary"' EXIT
+
+verify_spot_kinova() {
+  local spot_share=$1 kinova_prefix
+  kinova_prefix=$(package_prefix kinova_description)
+  package_prefix wolf_description_utils >/dev/null
+  package_prefix sensors_description >/dev/null
+  xacro "$spot_share/robots/spot.urdf.xacro" arm_name:=kinova gazebo:=true floating_base_link:=false \
+    > "$temporary/spot-kinova.urdf"
+  xacro "$spot_share/robots/spot_kinova.srdf.xacro" > "$temporary/spot-kinova.srdf"
+
+  python3 - "$temporary" "$kinova_prefix/share/kinova_description" <<'PYTHON'
+import sys
+import xml.etree.ElementTree as ET
+from pathlib import Path
+from urllib.parse import unquote
+
+expanded, kinova_share = map(Path, sys.argv[1:])
+urdf = ET.parse(expanded / "spot-kinova.urdf").getroot()
+srdf = ET.parse(expanded / "spot-kinova.srdf").getroot()
+arm_joints = {f"kinova_joint_{index}" for index in range(1, 5)}
+actuated = {joint.get("name") for joint in urdf.findall("joint") if joint.get("type") in ("continuous", "revolute")}
+systems = urdf.findall("ros2_control")
+interfaces = systems[0].findall("joint") if len(systems) == 1 else []
+if (len(interfaces) != 16 or {joint.get("name") for joint in interfaces} != actuated
+        or not arm_joints <= actuated):
+    sys.exit("wolf-runtime: Spot+Kinova requires one control system with 16 named actuator joints")
+for joint in interfaces:
+    if ([item.get("name") for item in joint.findall("command_interface")] != ["effort"]
+            or sorted(item.get("name") for item in joint.findall("state_interface")) != ["effort", "position", "velocity"]):
+        sys.exit(f"wolf-runtime: incomplete effort and state interfaces for {joint.get('name')}")
+posture = {joint.get("name") for joint in srdf.findall("group_state[@name='standdown']/joint")}
+if posture != actuated or urdf.find("link[@name='kinova_end_effector']") is None:
+    sys.exit("wolf-runtime: Spot+Kinova model is missing the complete stand-down posture or end-effector frame")
+
+prefix = "package://kinova_description/"
+assets = {unquote(mesh.get("filename").removeprefix(prefix)) for mesh in urdf.findall(".//mesh")
+          if mesh.get("filename", "").startswith(prefix)}
+if not assets:
+    sys.exit("wolf-runtime: Spot+Kinova model has no Kinova mesh assets")
+for asset in sorted(assets):
+    path = (kinova_share / asset).resolve()
+    if not path.is_relative_to(kinova_share.resolve()) or not path.is_file() or path.stat().st_size == 0:
+        sys.exit(f"wolf-runtime: missing or invalid installed Kinova asset: {asset}")
+PYTHON
+  printf 'Verified installed Spot+Kinova model with 16 actuator interfaces\n'
+}
+
+# Reject images that contain the controller binary but not their advertised
+# robot launch adapters. Tactix can narrow this check with --robot vision60.
+for robot in "${robot_names[@]}"; do
+  description_package="${robot%%-*}_description"
+  description_prefix=$(package_prefix "$description_package")
+  description_share="$description_prefix/share/$description_package"
+  require_file "$description_share/launch/controller.launch.xml"
+  if [[ "$robot" == spot-kinova ]]; then
+    verify_spot_kinova "$description_share"
+  fi
+done
 if [[ "$controller_only" != true ]]; then
   planner_prefix=$(package_prefix wolf_planner)
   mpc_prefix=$(package_prefix wolf_planner_mpc)

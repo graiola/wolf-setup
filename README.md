@@ -94,8 +94,18 @@ compiler probes and ELF dependency closure after loading normal setup.
 Consumers staging only one robot, such as a Tactix Vision60 provider image,
 can pass `--robot vision60` to narrow the description check; the default checks
 all three models. Controller-only images do not require any planner packages.
-These are installed-layout checks, not a robot launch, image qualification,
-navigation acceptance or hardware evidence.
+These are installed-layout checks. For an image built with the optional
+Spot+Kinova model, run the installed model check from this setup checkout:
+
+```bash
+./run_docker.sh --workspace "$PWD" -- bash /workspace/support/verify_runtime.sh \
+  --install /opt/wolf_ws/install --numerical-prefix /opt/wolf_ws/numerical --robot spot-kinova
+```
+
+This selection expands the installed URDF and SRDF and checks the 16 actuator
+interfaces and the referenced Kinova meshes. For a controller-only image, also
+pass `--controller-only`. Gazebo activation and manipulation require separate
+simulation qualification.
 
 ### Build inputs and image publishing
 

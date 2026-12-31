@@ -8,15 +8,15 @@ WoLF brings whole-body control, locomotion planning and robot descriptions into
 one framework. This repository provides the installation tools for the work
 presented in [A simple yet effective whole-body locomotion framework for quadruped robots](https://hal.archives-ouvertes.fr/hal-03005133/document)
 and [WoLF: the Whole-body Locomotion Framework for Quadruped Robots](https://arxiv.org/pdf/2205.06526.pdf).
-The original project artwork, demonstrations and publication references are
-retained here alongside the current ROS 2 instructions.
+The research demonstrations below illustrate the published framework; the
+current distribution and operating limits are documented separately.
 
 | Push recovery | Step reflex | Model predictive locomotion |
 | :---: | :---: | :---: |
-| <img src="docs/push_recovery.gif" alt="Historical WoLF push-recovery demonstration" width="230" /> | <img src="docs/step_reflex.gif" alt="Historical WoLF step-reflex demonstration" width="230" /> | <img src="docs/mpc.gif" alt="Historical WoLF MPC demonstration" width="230" /> |
+| <img src="docs/push_recovery.gif" alt="WoLF research push-recovery demonstration" width="230" /> | <img src="docs/step_reflex.gif" alt="WoLF research step-reflex demonstration" width="230" /> | <img src="docs/mpc.gif" alt="WoLF research MPC demonstration" width="230" /> |
 
-*These are research demonstrations from the project's history. They do not
-qualify the current ROS 2 deployment, hardware, navigation or arm integration.*
+*Research demonstrations are not qualification of the current simulation image
+or any hardware deployment.*
 
 ## Run controller and planner together
 
@@ -150,9 +150,9 @@ For an explicitly smaller controller build:
 
 This selects a controller-only application image. The dependency images still
 share the normal toolchain. The runtime opt-out `launch_planner:=false` is required
-when the planner is absent. Older `--with-planner`/`--fetch-solver-deps` switches
-remain accepted aliases for build automation; paired builds are already the
-default and conflicting mode requests are rejected.
+when the planner is absent. Paired builds are the default. The accepted
+`--with-planner` and `--fetch-solver-deps` aliases select the same build;
+conflicting mode requests are rejected.
 
 ## Offline image builds
 
@@ -240,14 +240,12 @@ package; MPC tuning lives in the `wolf_planner` package's
 `config/robots/vision60` directory. There is no
 separate Vision60 repository or custom launch/export package to install.
 Tactix's Nav2 provider consumes the coordinated WoLF checkout and retains command
-authority. Arm payload integration is future work.
+authority. Paired locomotion does not implement arm payload control.
 
 ## Publications, citation and acknowledgments
 
 The framework's original papers credit Gennaro Raiola, Enrico Mingo Hoffman,
-Michele Focchi, Nikos Tsagarakis and Claudio Semini. The bibliographic entries
-below are retained from this repository's original README. Please cite the
-relevant publications when using WoLF in research:
+Michele Focchi, Nikos Tsagarakis and Claudio Semini. Cite the relevant publications when using WoLF in research:
 
 ```bibtex
 @article{raiola2020simple,
@@ -268,11 +266,9 @@ relevant publications when using WoLF in research:
 }
 ```
 
-The logo and research animations are the original files from this repository.
-`wolf-setup` uses the [MIT license](LICENSE); each component and retained
-third-party dependency keeps its own license and attribution. Historical
-research demonstrations are preserved without reinstating retired runtime
-features. See the [changelog](CHANGELOG.md) for the project's history.
+`wolf-setup` uses the [MIT license](LICENSE); each component and third-party
+dependency keeps its own license and attribution. The displayed artwork and
+research animations accompany the cited publications.
 
 ## Validation
 
@@ -286,9 +282,8 @@ available; the builder dependencies provide the native tools.
 Setup tests cover image defaults, offline/cache behavior, literal argument/path
 handling, exact source selection, installed-loader success/rejection cases and
 preservation of existing work. Native compiler/loader fixtures exercise the
-shared verifier without claiming that a Docker image was built. Native source,
-image, simulator and hardware acceptance remain separate gates. The maintained
-graph excludes legacy navigation projects, wheeled controllers, Husky and the
-old runtime GUI/logger. Current source and native validation boundaries belong
-to the controller/planner repositories. The supported simulator pairing follows
+shared verifier without claiming that a Docker image was built. Native source, image, simulator and hardware acceptance are separate gates.
+The [WoLF component overview](https://github.com/graiola/wolf) and the
+[planner testing reference](https://github.com/graiola/wolf_planner/blob/master/docs/testing.md)
+define the component boundaries and executable validation procedures. The supported simulator pairing follows
 [Gazebo's ROS installation documentation](https://gazebosim.org/docs/harmonic/ros_installation/).

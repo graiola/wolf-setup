@@ -11,7 +11,7 @@ Uses --builder default (the Docker driver for the current Docker context).
 Only PREFIX-app:jazzy is deployed; runtime/base images are build dependencies.
 Offline app builds require both local dependency images and a clean --source clone;
 paired offline builds also require prefetched --dependency-cache sources.
-Legacy --with-planner/--fetch-solver-deps remain accepted aliases.
+--with-planner and --fetch-solver-deps are accepted aliases for the default build.
 EOF
 }
 image=all

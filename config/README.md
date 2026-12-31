@@ -23,6 +23,6 @@ Source-owned numerical libraries are compiled through
 `wolf_planner_mpc/tools/install_numerical_dependencies.sh`, whose configured
 prefix is retained in the installed environment hook.
 
-The coordinated source graph belongs to `wolf/.gitmodules`; Tactix-managed
-builds use their own manifests. Setup has no competing source manifest, custom
-rosdep server or binary archive downloader.
+The source graph is selected by the immutable [WoLF meta-repository](https://github.com/graiola/wolf)
+and its recursive gitlinks. Tactix-managed builds use their own source lock.
+The setup configuration selects build roots and dependencies, not source revisions.

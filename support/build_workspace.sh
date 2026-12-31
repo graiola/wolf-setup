@@ -7,7 +7,7 @@ usage() {
 Usage: $0 --workspace PATH [--distro jazzy] [--controller-only] [--offline]
           [--numerical-prefix PATH] [--dependency-cache PATH] [--test] [--dry-run]
 Build controller + MPC by default. Offline builds never download dependencies.
-Legacy --with-planner/--fetch-solver-deps are accepted, but no longer required.
+--with-planner and --fetch-solver-deps are accepted aliases for the default build.
 EOF
 }
 workspace=""

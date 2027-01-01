@@ -85,12 +85,17 @@ verify_spot_kinova() {
   xacro "$spot_share/robots/spot_kinova.srdf.xacro" > "$temporary/spot-kinova.srdf"
 
   python3 - "$temporary" "$kinova_prefix/share/kinova_description" <<'PYTHON'
+import os
 import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
 from urllib.parse import unquote
 
 expanded, kinova_share = map(Path, sys.argv[1:])
+resource_roots = {Path(root).resolve() for root in os.environ.get("GZ_SIM_RESOURCE_PATH", "").split(os.pathsep)
+                  if root}
+if kinova_share.resolve().parent not in resource_roots:
+    sys.exit("wolf-runtime: installed Kinova share directory is not discoverable by Gazebo")
 urdf = ET.parse(expanded / "spot-kinova.urdf").getroot()
 srdf = ET.parse(expanded / "spot-kinova.srdf").getroot()
 arm_joints = {f"kinova_joint_{index}" for index in range(1, 5)}

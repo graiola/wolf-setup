@@ -214,7 +214,7 @@ def test_underlay_planner_plugin_cannot_replace_the_selected_build(tmp_path):
     assert "wolf_planner_default" in result.stderr
 
 
-@pytest.mark.parametrize("defect", [None, "missing_arm_interface", "missing_mesh"])
+@pytest.mark.parametrize("defect", [None, "missing_arm_interface", "missing_mesh", "missing_resource_path"])
 def test_opt_in_spot_kinova_verifies_installed_model_closure(tmp_path, defect):
     install, numerics, _, bin_dir = runtime_layout(tmp_path, paired=False)
     ros2 = bin_dir / "ros2"
@@ -225,6 +225,9 @@ def test_opt_in_spot_kinova_verifies_installed_model_closure(tmp_path, defect):
     share = install / "share"
     robots = share / "spot_description/robots"
     robots.mkdir()
+    if defect != "missing_resource_path":
+        with (install / "setup.bash").open("a") as setup:
+            setup.write(f"export GZ_SIM_RESOURCE_PATH={shlex.quote(str(share))}\n")
     mesh = share / "kinova_description/meshes/link.stl"
     mesh.parent.mkdir(parents=True)
     if defect != "missing_mesh":
@@ -261,6 +264,9 @@ def test_opt_in_spot_kinova_verifies_installed_model_closure(tmp_path, defect):
     elif defect == "missing_mesh":
         assert result.returncode != 0
         assert "missing or invalid installed Kinova asset" in result.stderr
+    elif defect == "missing_resource_path":
+        assert result.returncode != 0
+        assert "not discoverable by Gazebo" in result.stderr
     else:
         assert result.returncode == 0, result.stderr
         assert "Verified installed Spot+Kinova model with 16 actuator interfaces" in result.stdout
